@@ -2,11 +2,14 @@
 
 Model: MobileNetV2 encoder (alpha 0.35, ImageNet; RGB filters on B04/B03/B02, zero-init on the other
 channels) + U-Net decoder of DPU operations only (Conv, BN, ReLU, nearest UpSampling, Concatenate).
+Activations: plain ReLU everywhere. MobileNetV2's ReLU6 is replaced before training, because the Vitis AI 3.0
+compiler rejects ReLU6 for the EVK1000 DPU (XCOM_ACGEN_NONLINEAR_TYPE_ERROR at block_1_expand); swapping it only
+at quantisation time changed the network and cost most of the INT8 accuracy. Trained with ReLU = runs with ReLU.
 Output: one logit per pixel (sigmoid + threshold run on the ARM after the DPU).
 Training: full 256 x 256 chips (no slump-centred crops, so the model sees the true slump prior),
 flips / 90-degree rotations, focal + Dice. Model selection: validation IoU at the best validation threshold.
 
-    python ssta_train.py --data arrays --out runs/s0
+    python ssta_train.py --data arrays --out runs/relu_s0
 Outputs: weights.npz (portable: rebuilt in TF 2.10 / Keras 2 on the laptop for Vitis AI), best.weights.h5,
          history.csv, summary.json
 """
@@ -83,7 +86,10 @@ def conv_bn_relu(x, filters):
 def build_model(input_shape, alpha=0.35):
     """Identical layer order to SSTA/project/step2_train.py (Keras 2), so weights.npz loads there."""
     base = keras.applications.MobileNetV2(input_shape=input_shape, alpha=alpha, include_top=False, weights=None)
-    names = ["block_1_expand_relu", "block_3_expand_relu", "block_6_expand_relu",
+    for layer in base.layers:                       # ReLU6 -> ReLU (the DPU compiler rejects ReLU6, see top)
+        if isinstance(layer, layers.ReLU):
+            layer.max_value = None
+    names =["block_1_expand_relu", "block_3_expand_relu", "block_6_expand_relu",
              "block_13_expand_relu", "block_16_project"]
     skips = [base.get_layer(n).output for n in names]
     x = skips[-1]
@@ -174,6 +180,6 @@ with open(os.path.join(args.out, "history.csv"), "w") as fh:
     fh.write("epoch,loss,val_iou_best_tau,tau,minutes\n")
     fh.writelines(f"{e},{l:.5f},{v:.5f},{t:.2f},{m:.2f}\n" for e, l, v, t, m in sel.rows)
 json.dump({"channels": CHANNELS, "parameters": int(model.count_params()), "best_val_iou": sel.best,
-           "epochs_run": len(sel.rows), "seed": args.seed},
+           "epochs_run": len(sel.rows), "seed": args.seed, "activation": "relu"},
           open(os.path.join(args.out, "summary.json"), "w"), indent=2)
 print("done: best validation IoU", round(sel.best, 4), "-> bring back", os.path.join(args.out, "weights.npz"))

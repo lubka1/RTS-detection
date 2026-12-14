@@ -8,4 +8,4 @@ if [ ! -f arrays/data_test.npz ]; then
   python prepare_arrays.py --src data_fixed --out arrays \
     --channels B02 B03 B04 B08 B8A B11 B12 NDVI slope_deg
 fi
-python ssta_train.py --data arrays --out runs/s0
+python ssta_train.py --data arrays --out runs/relu_s0
