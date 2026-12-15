@@ -17,7 +17,9 @@ import cbam
 
 import sys
 import os
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))   
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
+
+from custom_models.pretrained import load_imagenet_resnet50
 
 # blocks.py
 def handle_block_names(stage, cols):
@@ -100,7 +102,7 @@ DEFAULT_SKIP_CONNECTIONS = {
  
     'resnet18':         ('stage4_unit1_relu1', 'stage3_unit1_relu1', 'stage2_unit1_relu1', 'relu0'), 
     'resnet34':         ('stage4_unit1_relu1', 'stage3_unit1_relu1', 'stage2_unit1_relu1', 'relu0'),
-# we are using resnet50
+# I use resnet50
     'resnet50':         ('one_stage4_unit1_relu1', 'one_stage3_unit1_relu1', 'one_stage2_unit1_relu1', 'one_relu0'), 
     'midresnet50':         ('mid_stage4_unit1_relu1', 'mid_stage3_unit1_relu1', 'mid_stage2_unit1_relu1', 'mid_relu0'),
 }
@@ -120,7 +122,10 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
          classes=1,
          activation='sigmoid',
          strategy='concat',
-         attention=False):
+         attention=False,
+         transfer_learning=False,
+         rgb_idx1=None,
+         rgb_idx2=None):
     """
 
     Args:
@@ -140,6 +145,8 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
         upsample_rates: (tuple of int) upsampling rates decoder blocks
         classes: (int) a number of classes for output
         activation: (str) one of keras activations for last model layer
+        transfer_learning: (bool) ImageNet weights for both encoders (custom_models/pretrained.py)
+        rgb_idx1, rgb_idx2: positions of B04, B03, B02 in input 1 / input 2 (None if no colour bands)
 
     Returns:
         keras.models.Model instance
@@ -160,6 +167,10 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
                             input_shape=input_shape2,
                             weights=encoder_weights,
                             include_top=False)
+
+    if transfer_learning:
+        load_imagenet_resnet50(backbone1, backbone_name1, rgb_idx1)
+        load_imagenet_resnet50(backbone2, backbone_name2, rgb_idx2)
 
     if skip_connections == 'default':
         skip_connection_layers_1 = DEFAULT_SKIP_CONNECTIONS[backbone_name1]

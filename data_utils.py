@@ -1,483 +1,279 @@
-import config  
+"""Data loading for every fusion type: ONE dataset class (ChipDataset) and ONE batch loader (DataLoader).
+
+Data: the repaired patches in config.DATA_DIR (default data_fixed/), laid out as
+    <DATA_DIR>/{train,val,test}/{S1,S2,DEM,Masks}/<chip>.tif
+The train/val/test folders are the OLD split (validation and test overlap training on the ground), so the
+chips are re-assigned by REGION (UTM zone of the Sentinel-2 file) and no test region is seen in training:
+    train : north-western Canada (UTM 7N, 8N, 11N) and northern Taymyr (47N, 48N)
+    val   : Alaska North Slope (4N) and Chukotka (1N, 2N)
+    test  : lower Lena (51N), Yakutia (52N), Gydan (43N, 44N), western Taymyr (45N)
+
+Channels (choose a preset from CHANNEL_SETS or any list of names):
+    B02 B03 B04 B05 B06 B07 B08 B8A B11 B12   Sentinel-2 L2A surface reflectance = (DN - 1000) / 10000
+    NDVI                                      (B08 - B04) / (B08 + B04) from reflectance, clipped to [-1, 1]
+    VV VH                                     Sentinel-1 backscatter (dB)
+    slope_deg rel_elev_m                      ArcticDEM (relative elevation stored as (dh + 50) * 300)
+Every channel is standardised with the mean / std of the TRAINING-region pixels (computed once and cached in
+<DATA_DIR>/norm_stats.json) and clipped to [-8, 8]. Missing values (cloud-masked Sentinel-2, no-data in S1 / DEM)
+are set to 0 (= the training mean), only in the affected channels.
+
+Fusion type -> what one sample looks like:
+    early          x                     all chosen channels in one input
+    middle / late  (x1, x2)              x1 = Sentinel-1 + DEM channels, x2 = Sentinel-2 + NDVI channels
+The mask is H x W x 1 float32 (1 = slump). Augmentation is applied once to all channels and the mask together,
+before the channels are split into the fusion inputs, so both inputs always get the same flip / rotation.
+"""
+import glob
+import json
+import os
+
+import numpy as np
+import rasterio
+import tensorflow.keras as keras
+
+import config
 import utils
 
-import os
-import numpy as np
-import matplotlib.pyplot as plt
-import rasterio
-import segmentation_models as sm
-import tensorflow.keras as keras
-import tensorflow as tf
+S2_BANDS = ["B02", "B03", "B04", "B05", "B06", "B07", "B08", "B8A", "B11", "B12"]
+ALL_CHANNELS = S2_BANDS + ["NDVI", "VV", "VH", "slope_deg", "rel_elev_m"]
+S2_GROUP = S2_BANDS + ["NDVI"]                           # input 2 in middle / late fusion
+S1_DEM_GROUP = ["VV", "VH", "slope_deg", "rel_elev_m"]   # input 1 in middle / late fusion
+
+CHANNEL_SETS = {
+    "all": ALL_CHANNELS,                                 # 15: Sentinel-1 + Sentinel-2 + NDVI + DEM
+    "s2": S2_GROUP,                                      # 11: Sentinel-2 + NDVI only (no-fusion baseline)
+    "no_last5": [c for c in ALL_CHANNELS                 # 10: without the 5 channels ranked last by Fisher
+                 if c not in ("B05", "B06", "B07", "VH", "rel_elev_m")],
+}
+
+REGION_OF_EPSG = {32607: "train", 32608: "train", 32611: "train", 32647: "train", 32648: "train",
+                  32604: "val", 32601: "val", 32602: "val",
+                  32651: "test", 32652: "test", 32643: "test", 32644: "test", 32645: "test"}
+CLIP = 8.0
 
 
-BACKBONE = config.BACKBONE
-preprocess_input = sm.get_preprocessing(BACKBONE)
+def resolve_channels(channels="all"):
+    """Preset name ('all', 's2', 'no_last5'), or a list of channel names -> list of names in standard order."""
+    if channels is None:
+        channels = "all"
+    if isinstance(channels, str):
+        channels = [channels]
+    if len(channels) == 1 and channels[0] in CHANNEL_SETS:
+        return list(CHANNEL_SETS[channels[0]])
+    unknown = [c for c in channels if c not in ALL_CHANNELS]
+    if unknown:
+        raise ValueError(f"unknown channels {unknown}; presets: {list(CHANNEL_SETS)}, names: {ALL_CHANNELS}")
+    return [c for c in ALL_CHANNELS if c in channels]
 
-# DATA LOADING
 
-def get_data(fusion_type, batch_size):  
-        
-        if fusion_type == 'early':
+def channels_name(channels):
+    """Short name for run folders: the preset name, or e.g. 'custom7'."""
+    chans = resolve_channels(channels)
+    for name, preset in CHANNEL_SETS.items():
+        if chans == preset:
+            return name
+    return f"custom{len(chans)}"
 
-            train_dataset = EarlyDataset(
-                s1_dir=config.S1_train_dir, 
-                s2_dir=config.S2_train_dir, 
-                dem_dir=config.DEM_train, 
-                masks_dir=config.y_train_dir, 
-                augmentation=utils.get_training_augmentation(),
-                preprocessing=utils.get_preprocessing(preprocess_input),
-                classes=['rts'],
-               # ndvi=True,  because i set it explicuely in dataset?????? wtf
-            )
-            print('Number of training data: {}'.format(len(train_dataset.ids)))
 
-            val_dataset = EarlyDataset(
-                s1_dir=config.S1_valid_dir,
-                s2_dir=config.S2_valid_dir, 
-                masks_dir=config.y_valid_dir, 
-                dem_dir=config.DEM_val,
-                augmentation=None,
-                preprocessing=utils.get_preprocessing(preprocess_input),
-                classes=['rts'],
-             #   ndvi=True,
-            )
+def read_chip(split_dir, name):
+    """All 15 channels (H x W x 15 float32), validity of each value (bool), slump mask (H x W bool)."""
+    with rasterio.open(os.path.join(split_dir, "S2", name)) as r:
+        s2 = r.read().astype(np.float32)
+    with rasterio.open(os.path.join(split_dir, "S1", name)) as r:
+        s1 = r.read().astype(np.float32)
+    with rasterio.open(os.path.join(split_dir, "DEM", name)) as r:
+        dem = r.read().astype(np.float32)
+    with rasterio.open(os.path.join(split_dir, "Masks", name)) as r:
+        y = r.read(1) > 0
+    s2_ok = (s2 > 0).all(0)                                   # cloud-masked pixels are 0 in every band
+    refl = (s2 - 1000.0) / 10000.0                            # L2A processing baseline >= 04.00: offset 1000
+    den = refl[6] + refl[2]
+    ndvi = np.clip((refl[6] - refl[2]) / np.where(np.abs(den) < 1e-6, 1e-6, den), -1, 1)
+    dem[1] = dem[1] / 300.0 - 50.0                            # relative elevation in metres
+    x = np.concatenate([refl, ndvi[None], s1, dem])
+    ok = np.isfinite(x)
+    ok[:11] &= s2_ok
+    x[~ok] = 0
+    return x.transpose(1, 2, 0), ok.transpose(1, 2, 0), y
 
-            # Determine the number of channels in the image
-            image, mask = train_dataset[12]  
-            N = image.shape[-1]
-            M = None
 
-            train_dataloader = Dataloder(train_dataset, batch_size=batch_size, shuffle=True)   
-            valid_dataloader = Dataloder(val_dataset, batch_size=1, shuffle=False)
+_chips_cache = {}
 
-            if train_dataloader[0][0].shape != (batch_size, 256, 256, N):
-                raise ValueError(f"Input shape: {train_dataloader[0][0].shape}, expected: (BATCH_SIZE, 256, 256, {N})")
-            if train_dataloader[0][1].shape != (batch_size, 256, 256, 1):
-                raise ValueError(f"Output shape: {train_dataloader[0][1].shape}, expected: (BATCH_SIZE, 256, 256, 1)")
-            
-        elif fusion_type in ['middle', 'late']:
 
-            train_dataset = FusionDataset(
-                images_dir1=config.S1_train_dir,  
-                images_dir2=config.S2_train_dir,  
-                masks_dir=config.y_train_dir,  
-                dem_dir=config.DEM_train, 
-                classes=['rts'],  
-               augmentation=utils.get_training_augmentation(),  
-                preprocessing=utils.get_preprocessing(preprocess_input),  
-             ndvi=True  # Set True to include NDVI as an additional channel
-            )
+def list_chips(data_dir):
+    """{'train': [(split_dir, chip_name), ...], 'val': [...], 'test': [...]}, split by region."""
+    if data_dir not in _chips_cache:
+        files = sorted(glob.glob(os.path.join(data_dir, "*", "S2", "*.tif")))
+        if not files:
+            raise FileNotFoundError(f"no patches in {data_dir}/*/S2/ - point --data (or config.DATA_DIR) "
+                                    f"to the folder with the repaired patches (data_fixed)")
+        chips = {"train": [], "val": [], "test": []}
+        for f in files:
+            with rasterio.open(f) as r:
+                epsg = r.crs.to_epsg()
+            chips[REGION_OF_EPSG[epsg]].append((os.path.dirname(os.path.dirname(f)), os.path.basename(f)))
+        _chips_cache[data_dir] = chips
+    return _chips_cache[data_dir]
 
-            val_dataset =  FusionDataset(
-                images_dir1=config.S1_valid_dir,  
-                images_dir2=config.S2_valid_dir,  
-                masks_dir=config.y_valid_dir,  
-                dem_dir=config.DEM_val,
-                classes=['rts'],
-                augmentation=None,  # No augmentation for validation
-                preprocessing=utils.get_preprocessing(preprocess_input), 
-             ndvi=True  # Include NDVI if used in training
-            )
 
-            train_dataloader = FusionDataloder(train_dataset, batch_size, shuffle=True)
-            valid_dataloader = FusionDataloder(val_dataset, 1, shuffle=False)  # No shuffling for validation
+def norm_stats(data_dir):
+    """Mean / std of every channel over the valid TRAINING-region pixels (cached in <data_dir>/norm_stats.json)."""
+    path = os.path.join(data_dir, "norm_stats.json")
+    n_train = len(list_chips(data_dir)["train"])
+    if os.path.exists(path):
+        with open(path) as fh:
+            s = json.load(fh)
+        if s.get("channels") == ALL_CHANNELS and s.get("n_train_chips") == n_train:
+            return np.array(s["mean"], np.float32), np.array(s["std"], np.float32)
+    print(f"[INFO] computing normalisation statistics on the {n_train} training chips (only the first time) ...")
+    C = len(ALL_CHANNELS)
+    s1, s2, n = np.zeros(C), np.zeros(C), np.zeros(C)
+    for split_dir, name in list_chips(data_dir)["train"]:
+        x, ok, _ = read_chip(split_dir, name)
+        x = x.astype(np.float64) * ok
+        s1 += x.sum((0, 1))
+        s2 += (x ** 2).sum((0, 1))
+        n += ok.sum((0, 1))
+    mean = s1 / n
+    std = np.sqrt(s2 / n - mean ** 2)
+    with open(path, "w") as fh:
+        json.dump({"channels": ALL_CHANNELS, "n_train_chips": n_train, "mean": mean.tolist(), "std": std.tolist(),
+                   "note": "training regions only, valid pixels only"}, fh, indent=2)
+    return mean.astype(np.float32), std.astype(np.float32)
 
-            # Determine the number of channels in the images
-            (images1, images2), mask = train_dataset[0]
-            M = images1.shape[-1]  
-            N = images2.shape[-1] 
-            print(M)
-            print(N) 
-            print(train_dataloader[0][0][0].shape)
-            print(train_dataloader[0][0][1].shape)
 
-            if train_dataloader[0][0][0].shape != (batch_size, 256, 256, M):
-                raise ValueError(f"Expected image1 shape {(batch_size, 256, 256, M)}, but got {train_dataloader[0][0][0].shape}")
+class ChipDataset:
+    """One dataset for every fusion type.
 
-            if train_dataloader[0][0][1].shape != (batch_size, 256, 256, N):
-                raise ValueError(f"Expected image2 shape {(batch_size, 256, 256, N)}, but got {train_dataloader[0][0][1].shape}")
-
-            if train_dataloader[0][1].shape != (batch_size, 256, 256, 1):
-                raise ValueError(f"Expected mask shape {(batch_size, 256, 256, 1)}, but got {train_dataloader[0][1].shape}")
-
-        return train_dataloader, valid_dataloader, N, M
-'''
-def read_tif(file_path, as_gray=False, normalize=True):
-    with rasterio.open(file_path) as src:
-        if as_gray:
-            # Read the first band only for grayscale
-            data = src.read(1)
-            data = data.astype(np.float32)
-        else:
-            # Read all bands
-            data = src.read()
-            if data.shape[0] > 1:  # If the data has multiple 
-                data = np.transpose(data, (1, 2, 0))  # Reorder to (height, width, channels)
-
-            if normalize:
-                # Normalize each band separately
-                data = data.astype(np.float32)
-                for i in range(data.shape[-1]):  
-                    band = data[..., i]
-                    data[..., i] = normalize_image(band)    
-        return data  
-'''  
-def read_tif(file_path, as_gray=False, normalize=True, bands=None):
-    with rasterio.open(file_path) as src:
-        if as_gray:
-            data = src.read(1).astype(np.float32)
-        else:
-            if bands is not None:
-                # Convert band indices from human-readable (1-based) to 0-based indexing
-                bands_zero_indexed = [b for b in bands]
-                data = np.stack([src.read(b).astype(np.float32) for b in bands_zero_indexed], axis=-1)
-            else:
-                data = src.read().astype(np.float32)
-                if data.shape[0] > 1:
-                    data = np.transpose(data, (1, 2, 0))
-
-            if normalize:
-                if bands is not None:
-                    for i in range(data.shape[-1]):
-                        band = data[..., i]
-                        data[..., i] = normalize_image(band)
-                else:
-                    for i in range(data.shape[-1]):
-                        band = data[..., i]
-                        data[..., i] = normalize_image(band)
-
-        return data  
-
-def normalize_image(image):
-    image_min = image.min()
-    image_max = image.max()
-    if image_max - image_min == 0:
-        return np.zeros_like(image, dtype=np.float32)  # or np.ones_like(image)
-    else:
-        return (image - image_min) / (image_max - image_min)
-
-# helper function for data visualization    
-def denormalize(x):
-    """Scale image to range 0..1 for correct plot"""
-    x_max = np.percentile(x, 98)
-    x_min = np.percentile(x, 2)    
-    x = (x - x_min) / (x_max - x_min)
-    x = x.clip(0, 1)
-    return x
-    
-def calculate_ndvi(nir_band, red_band):
-    """Calculate NDVI given the Red and NIR bands."""
-    nir_band = nir_band.astype(np.float32)
-    red_band = red_band.astype(np.float32)
-    epsilon = 1e-6  # Small constant to prevent division by zero
-    return (nir_band - red_band) / (nir_band + red_band + epsilon)
-
-# classes for data loading and preprocessing
-class Dataset:
-    """ Dataset. Read images, apply augmentation and preprocessing transformations.
-    
     Args:
-        images_dir (str): path to images folder
-        masks_dir (str): path to segmentation masks folder
-        class_values (list): values of classes to extract from segmentation mask
-        augmentation (albumentations.Compose): data transfromation pipeline 
-            (e.g. flip, scale, etc.)
-        preprocessing (albumentations.Compose): data preprocessing 
-            (e.g. noralization, shape manipulation, etc.)
-        fusion (bool): whether to use fusion with another set of images
-        images_dir2 (str): path to the second set of images folder (for fusion)    
-        ndvi (bool): whether to calculate and include NDVI as an additional channel
+        split (str): 'train', 'val' or 'test' (region split, see top of file)
+        fusion_type (str): 'early' -> one input; 'middle' / 'late' -> (Sentinel-1 + DEM, Sentinel-2 + NDVI)
+        channels: preset name ('all', 's2', 'no_last5') or list of channel names
+        augmentation (albumentations.Compose): training augmentation, None for val / test
+        data_dir (str): folder with the repaired patches, default config.DATA_DIR
+
+    dataset[i] -> (x, mask) for early fusion, ((x1, x2), mask) for middle / late fusion.
     """
-    # in case of fusion and ndvi the order of the bands is: S2, S1, ndvi
 
-    CLASSES = ['rts']
-    
-    def __init__(
-            self, 
-            images_dir, 
-            masks_dir, 
-            classes=None, 
-            augmentation=None, 
-            preprocessing=None,
-            fusion=False,
-            images_dir2=None,
-            ndvi=False,
-    ):
-        self.ids = os.listdir(images_dir)
-        self.images_fps = [os.path.join(images_dir, image_id) for image_id in self.ids]
-        self.masks_fps = [os.path.join(masks_dir, image_id) for image_id in self.ids]
-
-        self.fusion = fusion
-        if self.fusion:
-            self.images_fps2 = [os.path.join(images_dir2, image_id) for image_id in self.ids]
-        
-        self.class_values = [self.CLASSES.index(cls.lower()) for cls in classes] 
-        
+    def __init__(self, split, fusion_type="early", channels="all", augmentation=None, data_dir=None):
+        if fusion_type not in ("early", "middle", "late"):
+            raise ValueError(f"fusion_type must be early, middle or late, not {fusion_type}")
+        data_dir = data_dir or config.DATA_DIR
+        self.split = split
+        self.fusion_type = fusion_type
+        self.chips = list_chips(data_dir)[split]
+        self.ids = [name for _, name in self.chips]
+        self.channels = resolve_channels(channels)
         self.augmentation = augmentation
-        self.preprocessing = preprocessing
-        self.ndvi = ndvi
-    
-    def __getitem__(self, i):
-        image1 = read_tif(self.images_fps[i]).astype(np.float32) 
 
-        # fusion of S2 and S1
-        if self.fusion:
-            image2 = read_tif(self.images_fps2[i]).astype(np.float32) 
-            image = np.concatenate((image1, image2), axis=-1)
+        idx = [ALL_CHANNELS.index(c) for c in self.channels]
+        mean, std = norm_stats(data_dir)
+        self._idx, self._mean, self._std = idx, mean[idx], std[idx]
+
+        if fusion_type == "early":
+            self.inputs = [self.channels]
         else:
-            image = image1
+            self.inputs = [[c for c in self.channels if c in S1_DEM_GROUP],
+                           [c for c in self.channels if c in S2_GROUP]]
+            if not all(self.inputs):
+                raise ValueError(f"{fusion_type} fusion needs Sentinel-1/DEM AND Sentinel-2 channels, got {self.channels}")
+        self._input_idx = [[self.channels.index(c) for c in group] for group in self.inputs]
 
-        # Concatenate NDVI as a new channel if required
-        if self.ndvi:
-            red_band = image1[:, :, 3]  # Band 4
-            nir_band = image1[:, :, 7]  # Band 8
-            ndvi = calculate_ndvi(nir_band, red_band)
-            ndvi = np.expand_dims(ndvi, axis=2)  # Expand dims to add as a channel
-            image = np.concatenate((image, ndvi), axis=-1)    
+    @property
+    def input_sizes(self):
+        """Number of channels of each model input: [C] for early, [M (S1 + DEM), N (S2 + NDVI)] otherwise."""
+        return [len(group) for group in self.inputs]
 
-        mask = read_tif(self.masks_fps[i], as_gray=True)
-        mask_array = np.array(mask)
-        mask = (mask_array / 250).astype(np.float32)
-        masks = [(mask == v) for v in self.class_values]
-        #masks = [(~(mask == v)) for v in self.class_values]  # Inverting the boolean mask
-        mask = np.stack(masks, axis=-1).astype('float')
-        #print(f"final mask shape: {mask.shape}")  
-        
-        # apply augmentations
-        if self.augmentation:
-            sample = self.augmentation(image=image, mask=mask)
-            image, mask = sample['image'], sample['mask']
-        
-        # apply preprocessing
-        if self.preprocessing:
-            sample = self.preprocessing(image=image, mask=mask)
-            image, mask = sample['image'], sample['mask']
-            
-        return image, mask
-        
-    def __len__(self):
-        return len(self.ids)
-    
-class EarlyDataset:
-    """ 
-    Dataset. Read images, apply augmentation and preprocessing transformations.
-    Add NDVI band to Sentinel2 and Slope and Elevation band to Sentinel1.
-    
-    Args:
-        s1_dir (str): path to Sentinel-1 images folder
-        s2_dir (str): path to Sentinel-2 images folder
-        masks_dir (str): path to segmentation masks folder
-        dem_dir (str): path to slope and elevation images folder
-        augmentation (albumentations.Compose): data transformation pipeline 
-            (e.g. flip, scale, etc.)
-        preprocessing (albumentations.Compose): data preprocessing 
-            (e.g. normalization, shape manipulation, etc.)
-    """
-    CLASSES = ['rts']
-    
-    def __init__(
-            self, 
-            s1_dir,         # Sentinel-1 directory
-            s2_dir,         # Sentinel-2 directory
-            dem_dir,
-            masks_dir, 
-            augmentation=None, 
-            preprocessing=None,
-            classes=None,
-    ):
+    def read(self, i):
+        """Chip i without augmentation: standardised channels (H x W x C) and mask (H x W x 1)."""
+        split_dir, name = self.chips[i]
+        x, ok, y = read_chip(split_dir, name)
+        x, ok = x[..., self._idx], ok[..., self._idx]
+        x = np.where(ok, np.clip((x - self._mean) / self._std, -CLIP, CLIP), 0).astype(np.float32)
+        return x, y[..., None].astype(np.float32)
 
-        # Load Sentinel-1 and Sentinel-2 image file paths
-        self.ids = os.listdir(s1_dir)
-        self.s1_fps = [os.path.join(s1_dir, image_id) for image_id in self.ids]
-        self.s2_fps = [os.path.join(s2_dir, image_id) for image_id in self.ids]
-        self.masks_fps = [os.path.join(masks_dir, image_id) for image_id in self.ids]
-        self.dem_fps = [os.path.join(dem_dir, image_id) for image_id in self.ids]  
-
-        self.class_values = [self.CLASSES.index(cls.lower()) for cls in classes] 
-
-        self.augmentation = augmentation
-        self.preprocessing = preprocessing
-        
     def __getitem__(self, i):
-        # Read Sentinel-1 image (assumed to be float32 after normalization)
-        s1_image = read_tif(self.s1_fps[i]).astype(np.float32) 
-        # add slope and elevation
-        dem_data = read_tif(self.dem_fps[i]).astype(np.float32)
-        s1_image = np.concatenate((s1_image, dem_data), axis=-1)
-
-        s2_image = read_tif(self.s2_fps[i]).astype(np.float32)
-
-        # Calculate and concatenate NDVI as a new channel to Sentinel2, we have bands 2, 3, 4, 5, 6, 7, 8, 8A, 11,12
-        red_band = s2_image[:, :, 2]  # Band 4 (Red)
-        nir_band = s2_image[:, :, 6]  # Band 8 (NIR)
-        ndvi = calculate_ndvi(nir_band, red_band)
-        ndvi = np.expand_dims(ndvi, axis=2)  # Expand dims to add as a channel
-        s2_image = np.concatenate((s2_image, ndvi), axis=-1)
-
-        image = np.concatenate((s1_image, s2_image), axis=-1)
-        
-        image = np.array(image, dtype=np.float32) # 15.12.................................................................................................
-
-        mask = read_tif(self.masks_fps[i], as_gray=True)
-        mask_array = np.array(mask)
-        mask = (mask_array / 250).astype(np.float32)
-        #masks = [(mask == v) for v in self.class_values]
-        masks = [(~(mask == v)) for v in self.class_values]  # Inverting the boolean mask
-        mask = np.stack(masks, axis=-1).astype('float')
-
-    
-        # apply augmentations
+        x, mask = self.read(i)
         if self.augmentation:
-            sample = self.augmentation(image=image, mask=mask)
-            image, mask = sample['image'], sample['mask']
-        
-        # apply preprocessing
-        if self.preprocessing:
-            sample = self.preprocessing(image=image, mask=mask)
-            image, mask = sample['image'], sample['mask']
-            
-        return image, mask
-        
+            sample = self.augmentation(image=x, mask=mask)
+            x, mask = sample["image"], sample["mask"]
+        if self.fusion_type == "early":
+            return x, mask
+        return tuple(x[..., group] for group in self._input_idx), mask
+
     def __len__(self):
-        return len(self.ids)
-    
-    
-class Dataloder(keras.utils.Sequence):
-    """Load data from dataset and form batches
-    
-    Args:
-        dataset: instance of Dataset class for image loading and preprocessing.
-        batch_size: Integet number of images in batch.
-        shuffle: Boolean, if True shuffle image indexes each epoch.
+        return len(self.chips)
+
+
+class DataLoader(keras.utils.Sequence):
+    """Batches from a ChipDataset of any fusion type; reshuffles the chips every epoch when shuffle=True.
+
+    batch -> (x, masks) for early fusion, ((x1, x2), masks) for middle / late fusion.
     """
-    
+
     def __init__(self, dataset, batch_size=1, shuffle=False):
         super().__init__()
         self.dataset = dataset
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.indexes = np.arange(len(dataset))
-
         self.on_epoch_end()
 
     def __getitem__(self, i):
-        
-        # collect batch data
-        start = i * self.batch_size
-        stop = (i + 1) * self.batch_size
-        data = []
-        for j in range(start, stop):
-            data.append(self.dataset[j])
-          
-        # transpose list of lists
-        batch = [np.stack(samples, axis=0) for samples in zip(*data)]
-        
-        return batch
+        items = [self.dataset[j] for j in self.indexes[i * self.batch_size:(i + 1) * self.batch_size]]
+        masks = np.stack([mask for _, mask in items])
+        if self.dataset.fusion_type == "early":
+            return np.stack([x for x, _ in items]), masks
+        n_inputs = len(self.dataset.inputs)
+        return tuple(np.stack([x[k] for x, _ in items]) for k in range(n_inputs)), masks
 
-
-    
-    
     def __len__(self):
-        """Denotes the number of batches per epoch"""
         return len(self.indexes) // self.batch_size
 
-    
     def on_epoch_end(self):
-        """Callback function to shuffle indexes each epoch"""
         if self.shuffle:
-            self.indexes = np.random.permutation(self.indexes)   
+            self.indexes = np.random.permutation(len(self.dataset))
 
-class FusionDataset(Dataset):
-    def __init__(
-        self,
-        images_dir1,
-        images_dir2,
-        masks_dir,
-        dem_dir=None,
-        classes=None,
-        augmentation=None,
-        preprocessing=None,
-        ndvi=False,
-    ):
-        super().__init__(images_dir1, masks_dir, classes, augmentation, preprocessing)
-        self.images_fps2 = [os.path.join(images_dir2, image_id) for image_id in self.ids]
-        self.ndvi = ndvi
-        self.dem_dir = dem_dir
-        if self.dem_dir is not None:
-            self.dem_fps = [os.path.join(dem_dir, image_id) for image_id in self.ids]  
 
-    def __getitem__(self, i):
+def get_data(fusion_type, batch_size, channels="all", data_dir=None):
+    """Training and validation loaders.
 
-        image1 = read_tif(self.images_fps[i]).astype(np.float32)
-
-        if self.dem_dir is not None:
-            dem_data = read_tif(self.dem_fps[i], as_gray=False).astype(np.float32)  
-            #dem_data = dem_data[..., np.newaxis]  # CHANGE
-            image1 = np.concatenate((image1, dem_data), axis=-1)
-
-    
-        image2 = read_tif(self.images_fps2[i]).astype(np.float32)  
-
-        if self.ndvi:
-            red_band = image2[:, :, 2]
-            nir_band = image2[:, :, 6]
-            ndvi = calculate_ndvi(nir_band, red_band)
-            ndvi = np.expand_dims(ndvi, axis=2)
-            image2 = np.concatenate((image2, ndvi), axis=-1)  
-        
-        mask = read_tif(self.masks_fps[i], as_gray=True)
-        mask_array = np.array(mask)
-        mask = (mask_array / 250).astype(np.float32)
-        masks = [(~(mask == v)) for v in self.class_values]
-        mask = np.stack(masks, axis=-1).astype('float')
-        
-        # Apply augmentation (same to both images)
-        if self.augmentation:
-            sample = self.augmentation(image=image1, image2=image2, mask=mask)
-            image1, image2, mask = sample['image'], sample['image2'], sample['mask']
-        
-        if self.preprocessing:
-            sample = self.preprocessing(image=image1, mask=mask)
-            image1, mask = sample['image'], sample['mask']
-            sample2 = self.preprocessing(image=image2)
-            image2 = sample2['image']
-        
-        return (image1, image2), mask
- 
-    
-class FusionDataloder(Dataloder):
-    """Loads data from FusionDataset and forms batches for middle fusion.
-    
-    Inherits:
-        Dataloder: Base data loader class.
-
-    Args:
-        dataset: Instance of FusionDataset for loading and preprocessing images.
-        batch_size: Integer, number of images per batch.
-        shuffle: Boolean, if True, shuffles indexes each epoch.
+    Returns:
+        train_dataloader, val_dataloader, N, M  with  early: N = channels, M = None;
+                                                 middle / late: M = S1 + DEM channels, N = S2 + NDVI channels.
     """
-    def __init__(self, dataset, batch_size=1, shuffle=False, **kwargs):
-        # Initialize parent class Dataloder
-        super().__init__(dataset, batch_size=batch_size, shuffle=shuffle, **kwargs)
-    
-    def __getitem__(self, index):
-        # Collect batch data
-        start = index * self.batch_size
-        stop = (index + 1) * self.batch_size
-        data = [self.dataset[i] for i in self.indexes[start:stop]]
-        
-        images1, images2, masks = [], [], []
-        
-        for (image1, image2), mask in data:
-            images1.append(image1)
-            images2.append(image2)
-            masks.append(mask)
-        
-        # Convert lists to numpy arrays
-        images1 = np.array(images1)
-        images2 = np.array(images2)
-        masks = np.stack(masks, axis=0)
-        
-        return (images1, images2), masks
+    train_dataset = ChipDataset("train", fusion_type, channels, utils.get_training_augmentation(), data_dir)
+    val_dataset = ChipDataset("val", fusion_type, channels, None, data_dir)
+    print(f"[INFO] chips: train {len(train_dataset)}, val {len(val_dataset)} | "
+          f"channels ({len(train_dataset.channels)}): {' '.join(train_dataset.channels)}")
+
+    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    val_dataloader = DataLoader(val_dataset, batch_size=1, shuffle=False)
+
+    sizes = train_dataset.input_sizes
+    if fusion_type == "early":
+        N, M = sizes[0], None
+    else:
+        M, N = sizes
+        print(f"[INFO] input 1 (S1 + DEM): {train_dataset.inputs[0]} | input 2 (S2 + NDVI): {train_dataset.inputs[1]}")
+
+    x, mask = train_dataloader[0]
+    shapes = [x.shape] if fusion_type == "early" else [a.shape for a in x]
+    expected = [(batch_size, 256, 256, c) for c in sizes]
+    if shapes != expected or mask.shape != (batch_size, 256, 256, 1):
+        raise ValueError(f"batch shapes {shapes} / {mask.shape}, expected {expected} / {(batch_size, 256, 256, 1)}")
+    return train_dataloader, val_dataloader, N, M
 
 
+def get_test_data(fusion_type, channels="all", data_dir=None):
+    """Test dataset and loader (batch size 1, fixed order)."""
+    test_dataset = ChipDataset("test", fusion_type, channels, None, data_dir)
+    return test_dataset, DataLoader(test_dataset, batch_size=1, shuffle=False)
+
+
+def denormalize(x):
+    """Scale an image to 0..1 for plotting (2-98 percentile stretch)."""
+    x_max = np.percentile(x, 98)
+    x_min = np.percentile(x, 2)
+    x = (x - x_min) / max(x_max - x_min, 1e-6)
+    return x.clip(0, 1)

@@ -3,7 +3,10 @@ import config
 import utils
 import data_utils
 
+import os
+import json
 import time
+import random
 import argparse
 from datetime import datetime
 
@@ -13,7 +16,6 @@ import tensorflow as tf
 tf.debugging.set_log_device_placement(True)
 import tensorflow.keras as keras
 import segmentation_models as sm
-from tensorflow.keras import layers, Model, Input
 import wandb
 from wandb.integration.keras import WandbMetricsLogger, WandbModelCheckpoint
 
@@ -31,94 +33,120 @@ EPOCHS = config.EPOCHS
 patienceRLR = config.patienceRLR
 patienceES = config.patienceES
 factor = config.factor
-preprocess_input = sm.get_preprocessing(BACKBONE)
 
 STRATEGY = config.STRATEGY
 ATTENTION = config.ATTENTION
-TL = config.TL
 
 
-def train_model(fusion_type, batch_size):
-        
+def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
+                skip_existing=False):
+
     """
     Train the fusion model based on selected configuration.
 
     Args:
         fusion_type (str): Fusion type - one of ['early', 'middle', 'late'].
-        strategy (str): Fusion strategy - e.g. 'concat', 'average'.
-        attention (str or None): Attention mechanism - 'grid', 'channel', or None.
-        transfer_learning (bool): Whether to use pretrained weights.
+        batch_size (int): Batch size.
+        channels: preset ('all', 's2', 'no_last5') or list of channel names (see data_utils.py).
+        transfer_learning (bool): ImageNet weights for the encoder (custom_models/pretrained.py).
+        seed (int): random seed of this run.
+        lr (float): initial learning rate (Adam).
+        skip_existing (bool): do nothing if this run already has a result.json.
+        Strategy and attention (middle / late fusion) come from config.py.
 
     Returns:
         float: Best validation IoU score.
+    Saves runs/<run name>/best.weights.h5 and runs/<run name>/result.json.
     """
-    print(f"\nStarting training with fusion type: {fusion_type}")
-    print(f"[DEBUG] Strategy: {STRATEGY}, Attention: {ATTENTION}, Transfer Learning: {TL}")
+    chans = data_utils.resolve_channels(channels)
+    run_name = (f"{fusion_type}_{data_utils.channels_name(chans)}_{'tl' if transfer_learning else 'scratch'}"
+                f"_lr{lr:.0e}_s{seed}")
+    if fusion_type in ("middle", "late"):
+        run_name += f"_{STRATEGY}{'_att' if ATTENTION else ''}"
+    run_dir = os.path.join("runs", run_name)
+    if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
+        with open(os.path.join(run_dir, 'result.json')) as fh:
+            best = json.load(fh)["best_val_iou"]
+        print(f"[SKIP] {run_name} already done (best val IoU {best:.4f})")
+        return best
+    os.makedirs(run_dir, exist_ok=True)
+
+    print(f"\nStarting training: {run_name}")
+    print(f"[DEBUG] Strategy: {STRATEGY}, Attention: {ATTENTION}, Transfer Learning: {transfer_learning}, "
+          f"LR: {lr}, Seed: {seed}")
 
     # Initialize wandb
     wandb.init(
-        project="fusion-unet",  
-        name=f"train_{fusion_type}_{STRATEGY}_{ATTENTION}",  
+        project="fusion-unet",
+        name=run_name,
         config={
             "fusion_type": fusion_type,
+            "channels": chans,
             "epochs": EPOCHS,
             "batch_size": batch_size,
-            "learning_rate": LR,
+            "learning_rate": lr,
             "backbone": BACKBONE,
             "strategy": STRATEGY,
             "attention": ATTENTION,
-            "transfer_learning": TL
+            "transfer_learning": transfer_learning,
+            "seed": seed,
+            "data": config.DATA_DIR,
         },
         sync_tensorboard=False,
         reinit=True,
         #settings=wandb.Settings(_disable_stats=True)  # Asynchronous upload and no summary stats (system metrics like CPU/GPU usage, memory usage)
     )
 
-    train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size)
+    train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans)
 
-    model = utils.load_model(fusion_type, N, M)  
+    model = utils.load_model(fusion_type, N, M, transfer_learning=transfer_learning,
+                             input_channels=train_dataloader.dataset.inputs)
 
     model.compile(
-        config.optim, 
-        config.total_loss, 
+        keras.optimizers.Adam(lr),
+        config.total_loss,
         metrics = [
             keras.metrics.BinaryIoU(target_class_ids=[1], threshold=0.5),
-            utils.f_score  
+            utils.f_score
         ]
     )
-    
+
     callbacks = [
-        keras.callbacks.ModelCheckpoint(f'best_{fusion_type}{STRATEGY}{ATTENTION}.weights.h5', save_weights_only=True, save_best_only=True, monitor='val_binary_io_u', mode='max'),
+        keras.callbacks.ModelCheckpoint(os.path.join(run_dir, 'best.weights.h5'), save_weights_only=True, save_best_only=True, monitor='val_binary_io_u', mode='max'),
         #keras.callbacks.ModelCheckpoint('best_f1.weights.h5', monitor='val_f_score', save_best_only=True, save_weights_only=True, mode='max'),
-        keras.callbacks.ReduceLROnPlateau(monitor='val_binary_io_u', factor=factor, patience=patienceRLR, verbose=1, min_lr=5e-5),   
-        keras.callbacks.EarlyStopping(monitor='val_binary_io_u', patience=patienceES),
+        keras.callbacks.ReduceLROnPlateau(monitor='val_binary_io_u', mode='max', factor=factor, patience=patienceRLR, verbose=1, min_lr=config.min_lr),
+        keras.callbacks.EarlyStopping(monitor='val_binary_io_u', patience=patienceES, mode='max'),
         WandbMetricsLogger(),
         ]
-    
+
     # Train
     start_time = time.time()
     print('Started training')
     history = model.fit(
-        train_dataloader, 
-        epochs=EPOCHS, 
-        callbacks=callbacks, 
-        validation_data=val_dataloader, 
+        train_dataloader,
+        epochs=EPOCHS,
+        callbacks=callbacks,
+        validation_data=val_dataloader,
         #workers=0,
         #use_multiprocessing=False,
     )
     elapsed_time = time.time() - start_time
     print('Training complete. Elapsed time: '+str(elapsed_time))
 
-    # Extract best metric
-    try:
-        best_val_iou = max(history.history['val_binary_io_u'])  # Adjust metric name if necessary
-    except KeyError as e:
-        print(f"Error: Metric not found.")
-        print("Available metrics:")
-        for key in history.history.keys():
-            print(key)
+    val_iou = history.history['val_binary_io_u']
+    best_val_iou = float(max(val_iou))
 
-    wandb.log({"final_val_iou": max(history.history.get("val_binary_io_u", [0]))})
+    with open(os.path.join(run_dir, 'result.json'), 'w') as fh:
+        json.dump({
+            "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
+            "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": STRATEGY, "attention": ATTENTION,
+            "data": config.DATA_DIR, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
+            "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
+            "finished": datetime.now().isoformat(timespec="seconds"),
+        }, fh, indent=2)
+
+    wandb.log({"final_val_iou": best_val_iou})
     wandb.finish()
 
     #utils.plot_history(history)
@@ -130,10 +158,22 @@ def train_model(fusion_type, batch_size):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fusion", type=str, required=True, choices=["early", "middle", "late"], help="Select fusion mode")
+    parser.add_argument("--channels", nargs="+", default=["all"],
+                        help="preset (all, s2, no_last5) or channel names, e.g. --channels B02 B03 B04 NDVI slope_deg")
+    parser.add_argument("--tl", type=int, choices=[0, 1], default=int(config.TL), help="1 = ImageNet transfer learning")
+    parser.add_argument("--seed", type=int, default=config.SEED)
+    parser.add_argument("--lr", type=float, default=config.LR, help="initial learning rate")
+    parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
+    parser.add_argument("--skip-existing", action="store_true", help="skip if runs/<run>/result.json exists")
 
     args = parser.parse_args()
+    config.DATA_DIR = args.data
+    np.random.seed(args.seed)
+    random.seed(args.seed)
+    tf.random.set_seed(args.seed)
 
-    best_iou = train_model(args.fusion)
+    best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
+                           args.skip_existing)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 

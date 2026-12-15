@@ -27,7 +27,14 @@ from config import BACKBONE, TL, STRATEGY, ATTENTION
 preprocess_input = sm.get_preprocessing(BACKBONE)
 
 
-def load_model(fusion_type, N, M, model_path=None):
+def rgb_positions(channel_names):
+    """Positions of B04, B03, B02 (red, green, blue) in an input, or None if it lacks any of them."""
+    if channel_names and all(b in channel_names for b in ("B04", "B03", "B02")):
+        return [list(channel_names).index(b) for b in ("B04", "B03", "B02")]
+    return None
+
+
+def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input_channels=None):
     """
     Load and return a segmentation model based on fusion type and other settings.
 
@@ -38,20 +45,29 @@ def load_model(fusion_type, N, M, model_path=None):
         strategy (str): Fusion strategy for late fusion ('concat', 'average'). 
         attention (str, optional): Attention mechanism to use ('grid', 'channel').
         model_path (str, optional): Path to load saved weights.
+        transfer_learning (bool, optional): ImageNet weights for the encoder(s); None = config.TL.
+            See custom_models/pretrained.py (RGB filters on B04/B03/B02, zeros on the other channels).
+        input_channels (list, optional): channel names of each input, e.g. dataset.inputs from data_utils;
+            needed to put the ImageNet RGB filters on B04/B03/B02.
 
     Returns:
         keras.Model: Constructed and optionally preloaded model.
     """
-         
+    tl = TL if transfer_learning is None else transfer_learning
+    rgb = [rgb_positions(names) for names in input_channels] if input_channels else [None, None]
+    if len(rgb) == 1:
+        rgb = rgb + [None]
+
     if fusion_type == 'early':
-        #model = sm.Unet( 
+        #model = sm.Unet(
         model = Xnet(
             BACKBONE,
             encoder_weights=None,
             classes=1,
             activation=config.activation,
             input_shape=(None, None, N),
-            transfer_learning=TL
+            transfer_learning=tl,
+            rgb_idx=rgb[0]
         )
     elif fusion_type == 'middle':   
         model = MiddleXnet(
@@ -63,10 +79,13 @@ def load_model(fusion_type, N, M, model_path=None):
             input_shape1=(None, None, M),
             input_shape2=(None, None, N),
             strategy=STRATEGY,
-            attention=ATTENTION
+            attention=ATTENTION,
+            transfer_learning=tl,
+            rgb_idx1=rgb[0],
+            rgb_idx2=rgb[1]
         )
     elif fusion_type == 'late':
-        model = construct_late_unet(M, N)
+        model = construct_late_unet(M, N, transfer_learning=tl, rgb_idx=rgb)
     else:
         raise ValueError("Fusion type not recognized.")
     
@@ -78,7 +97,7 @@ def load_model(fusion_type, N, M, model_path=None):
     return model
 
 
-def construct_late_unet(M, N, encoder_weights=None):
+def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_idx=(None, None)):
     """
     Construct a U-Net model using a late fusion strategy.
 
@@ -95,8 +114,8 @@ def construct_late_unet(M, N, encoder_weights=None):
     #model1 = sm.Unet(BACKBONE, encoder_weights=encoder_weights,classes = 1, activation=config.activation, input_shape=(None, None, M))
     #model2 = sm.Unet(BACKBONE, encoder_weights=encoder_weights,classes = 1, activation=config.activation, input_shape=(None, None, N))
 
-    model1 = Xnet(BACKBONE, encoder_weights=None,classes = 1, activation=config.activation, input_shape=(None, None, M), transfer_learning=TL)
-    model2 = Xnet(BACKBONE, encoder_weights=None,classes = 1, activation=config.activation, input_shape=(None, None, N), transfer_learning=TL)
+    model1 = Xnet(BACKBONE, encoder_weights=None,classes = 1, activation=config.activation, input_shape=(None, None, M), transfer_learning=transfer_learning, rgb_idx=rgb_idx[0])
+    model2 = Xnet(BACKBONE, encoder_weights=None,classes = 1, activation=config.activation, input_shape=(None, None, N), transfer_learning=transfer_learning, rgb_idx=rgb_idx[1])
 
 
     input1 = Input(shape=(None, None, M))  # S1

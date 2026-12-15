@@ -12,6 +12,8 @@ import copy
 from functools import wraps
 import numpy as np
 
+from custom_models.pretrained import load_imagenet_resnet50
+
 # builder
 def build_xnet(backbone, classes, skip_connection_layers,
                decoder_filters=(256,128,64,32,16),
@@ -111,7 +113,8 @@ def Xnet(backbone_name='vgg16',
          upsample_rates=(2,2,2,2,2),
          classes=1,
          activation='sigmoid',
-        transfer_learning=False):
+        transfer_learning=False,
+        rgb_idx=None):
     """
 
     Args:
@@ -131,6 +134,8 @@ def Xnet(backbone_name='vgg16',
         upsample_rates: (tuple of int) upsampling rates decoder blocks
         classes: (int) a number of classes for output
         activation: (str) one of keras activations for last model layer
+        transfer_learning: (bool) ImageNet weights for the encoder (custom_models/pretrained.py)
+        rgb_idx: positions of B04, B03, B02 in the input (None if the input has no colour bands)
 
     Returns:
         keras.models.Model instance
@@ -146,39 +151,10 @@ def Xnet(backbone_name='vgg16',
                             include_top=False)
     
     if transfer_learning:
-        imagenet_backbone = get_backbone(
-            backbone_name,
-            input_shape=(224, 224, 3),
-            weights='imagenet',
-            include_top=False
-        )
-        imagenet_first_conv = imagenet_backbone.layers[1]
-        for layer in imagenet_backbone.layers:
-            if isinstance(layer, Conv2D):
-                imagenet_first_conv = layer
-                break
-        imagenet_weights = imagenet_first_conv.get_weights()[0]
-        for layer in backbone.layers:
-            if isinstance(layer, Conv2D):
-                first_conv = layer
-                break
-        n_channels = input_shape[-1]
-        new_weights = np.zeros((imagenet_weights.shape[0], imagenet_weights.shape[1], n_channels, imagenet_weights.shape[3]))
+        # ImageNet weights for the whole encoder; first layer adapted to the input channels
+        # (rgb_idx = positions of B04, B03, B02 in the input), see custom_models/pretrained.py
+        load_imagenet_resnet50(backbone, backbone_name, rgb_idx)
 
-        #  Randomly pick three channels from input to assign ImageNet weights
-        random_indices = np.random.choice(n_channels, 3, replace=False)
-        for i, idx in enumerate(random_indices):
-            new_weights[:, :, idx, :] = imagenet_weights[:, :, i, :]
-
-        # Assign the mean to all remaining channels
-        mean_weights = np.mean(new_weights[:, :, random_indices, :], axis=2, keepdims=True)
-        for c in range(n_channels):
-            if c not in random_indices:
-                new_weights[:, :, c, :] = mean_weights[:, :, 0, :]
-
-        first_conv.set_weights([new_weights])
-
-    
 
     if skip_connections == 'default':
         skip_connections = DEFAULT_SKIP_CONNECTIONS[backbone_name]

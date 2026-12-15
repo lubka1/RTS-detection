@@ -20,32 +20,20 @@ np.random.seed(SEED)
 random.seed(SEED)
 tf.random.set_seed(SEED)
 
-# Environment setting
-DATA_DIR = os.path.join(os.path.dirname(__file__), 'data')
-S1_train_dir = os.path.join(DATA_DIR, 'train', 'S1')
-S1_valid_dir = os.path.join(DATA_DIR, 'val', 'S1')
-DEM_train = os.path.join(DATA_DIR, 'train', 'DEM')
-DEM_val = os.path.join(DATA_DIR, 'val', 'DEM')
-S2_train_dir = os.path.join(DATA_DIR, 'train', 'S2')
-S2_valid_dir = os.path.join(DATA_DIR, 'val', 'S2')
-y_train_dir = os.path.join(DATA_DIR, 'train', 'Masks')
-y_valid_dir = os.path.join(DATA_DIR, 'val', 'Masks')
-
-# Define test paths
-S1_test = os.path.join(DATA_DIR, 'test', 'S1')
-S2_test = os.path.join(DATA_DIR, 'test', 'S2')
-y_test = os.path.join(DATA_DIR, 'test', 'Masks')
-DEM_test = os.path.join(DATA_DIR, 'test', 'DEM')
+# Data: the REPAIRED patches (data/ still has the six 20 m Sentinel-2 bands as copies of B08).
+# Region split, channels and normalisation are handled in data_utils.py; override with train.py --data.
+DATA_DIR = os.path.join(os.path.dirname(__file__), 'data_fixed')
 
 # Training Parameters
 BACKBONE = 'resnet50' 
 BATCH_SIZE = 16   #32        16         16
-LR = 0.0002    #0.0005      0.0001        0.001     0.00001
-EPOCHS = 50
+LR = 0.0002    #0.0005      0.0001        0.001     0.00001   (default; the experiments pass --lr, see run_experiments.sh)
+EPOCHS = 100   # early stopping ends most runs earlier
 
-patienceRLR = 6 # patience for ReduceLearningRate
+patienceRLR = 8 # patience for ReduceLearningRate (below the early-stopping patience)
 factor = 0.5
-patienceES = 10 # patience for early stopping
+min_lr = 1e-6   # lowest learning rate ReduceLROnPlateau may reach
+patienceES = 20 # patience for early stopping (validation IoU on 65 chips is noisy)
 
 activation = 'sigmoid' 
 optim = keras.optimizers.Adam(LR)
