@@ -39,7 +39,7 @@ ATTENTION = config.ATTENTION
 
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
-                skip_existing=False):
+                skip_existing=False, runs_dir="runs"):
 
     """
     Train the fusion model based on selected configuration.
@@ -52,18 +52,20 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         seed (int): random seed of this run.
         lr (float): initial learning rate (Adam).
         skip_existing (bool): do nothing if this run already has a result.json.
+        runs_dir (str): folder for the results, one sub-folder per run.
         Strategy and attention (middle / late fusion) come from config.py.
 
     Returns:
         float: Best validation IoU score.
-    Saves runs/<run name>/best.weights.h5 and runs/<run name>/result.json.
+    Saves <runs_dir>/<run name>/best.weights.h5 and <runs_dir>/<run name>/result.json.
     """
     chans = data_utils.resolve_channels(channels)
     run_name = (f"{fusion_type}_{data_utils.channels_name(chans)}_{'tl' if transfer_learning else 'scratch'}"
                 f"_lr{lr:.0e}_s{seed}")
     if fusion_type in ("middle", "late"):
         run_name += f"_{STRATEGY}{'_att' if ATTENTION else ''}"
-    run_dir = os.path.join("runs", run_name)
+    run_dir = os.path.join(runs_dir, run_name)
+    augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
         with open(os.path.join(run_dir, 'result.json')) as fh:
             best = json.load(fh)["best_val_iou"]
@@ -79,6 +81,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
     wandb.init(
         project="fusion-unet",
         name=run_name,
+        group=os.path.basename(os.path.normpath(runs_dir)),
         config={
             "fusion_type": fusion_type,
             "channels": chans,
@@ -91,6 +94,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "transfer_learning": transfer_learning,
             "seed": seed,
             "data": config.DATA_DIR,
+            "augmentation": augmentation,
         },
         sync_tensorboard=False,
         reinit=True,
@@ -140,7 +144,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         json.dump({
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
             "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": STRATEGY, "attention": ATTENTION,
-            "data": config.DATA_DIR, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "data": config.DATA_DIR, "augmentation": augmentation, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
             "finished": datetime.now().isoformat(timespec="seconds"),
@@ -164,7 +168,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=config.SEED)
     parser.add_argument("--lr", type=float, default=config.LR, help="initial learning rate")
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
-    parser.add_argument("--skip-existing", action="store_true", help="skip if runs/<run>/result.json exists")
+    parser.add_argument("--skip-existing", action="store_true", help="skip if <runs-dir>/<run>/result.json exists")
+    parser.add_argument("--runs-dir", default="runs", help="folder for the results, one sub-folder per run")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -173,7 +178,7 @@ if __name__ == "__main__":
     tf.random.set_seed(args.seed)
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
-                           args.skip_existing)
+                           args.skip_existing, args.runs_dir)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 

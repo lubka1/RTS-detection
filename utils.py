@@ -217,7 +217,6 @@ train_transform = [
         A.HorizontalFlip(p=0.5),        # Randomly flip images horizontally
         A.VerticalFlip(p=0.5),          # Randomly flip images vertically
         A.RandomRotate90(p=0.5),        # Randomly rotate images by multiples of 90°
-        A.Blur(blur_limit=3, p=0.5),    # Randomly blur images
     ]
 
 def get_training_augmentation(train_transform=train_transform):
