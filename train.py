@@ -1,9 +1,12 @@
+import os
+# Hide TensorFlow's C++ start-up messages (e.g. "Unable to register cuDNN factory"); must be set before TensorFlow is
+# imported (config / utils import it). Python errors are still shown. Run with TF_CPP_MIN_LOG_LEVEL=0 to see everything.
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 import config
 import utils
 import data_utils
 
-import os
 import json
 import time
 import random
@@ -39,7 +42,7 @@ ATTENTION = config.ATTENTION
 
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
-                skip_existing=False, runs_dir="runs"):
+                skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION):
 
     """
     Train the fusion model based on selected configuration.
@@ -53,7 +56,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         lr (float): initial learning rate (Adam).
         skip_existing (bool): do nothing if this run already has a result.json.
         runs_dir (str): folder for the results, one sub-folder per run.
-        Strategy and attention (middle / late fusion) come from config.py.
+        strategy (str): middle / late fusion: 'concat' or 'average' (default config.STRATEGY).
+        attention (bool): middle / late fusion: CBAM after the fusion (default config.ATTENTION).
 
     Returns:
         float: Best validation IoU score.
@@ -63,7 +67,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
     run_name = (f"{fusion_type}_{data_utils.channels_name(chans)}_{'tl' if transfer_learning else 'scratch'}"
                 f"_lr{lr:.0e}_s{seed}")
     if fusion_type in ("middle", "late"):
-        run_name += f"_{STRATEGY}{'_att' if ATTENTION else ''}"
+        run_name += f"_{strategy}{'_att' if attention else ''}"
     run_dir = os.path.join(runs_dir, run_name)
     augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
@@ -74,7 +78,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
     os.makedirs(run_dir, exist_ok=True)
 
     print(f"\nStarting training: {run_name}")
-    print(f"[DEBUG] Strategy: {STRATEGY}, Attention: {ATTENTION}, Transfer Learning: {transfer_learning}, "
+    print(f"[DEBUG] Strategy: {strategy}, Attention: {attention}, Transfer Learning: {transfer_learning}, "
           f"LR: {lr}, Seed: {seed}")
 
     # Initialize wandb
@@ -89,22 +93,21 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "batch_size": batch_size,
             "learning_rate": lr,
             "backbone": BACKBONE,
-            "strategy": STRATEGY,
-            "attention": ATTENTION,
+            "strategy": strategy,
+            "attention": attention,
             "transfer_learning": transfer_learning,
             "seed": seed,
             "data": config.DATA_DIR,
             "augmentation": augmentation,
         },
         sync_tensorboard=False,
-        reinit=True,
         #settings=wandb.Settings(_disable_stats=True)  # Asynchronous upload and no summary stats (system metrics like CPU/GPU usage, memory usage)
     )
 
     train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans)
 
     model = utils.load_model(fusion_type, N, M, transfer_learning=transfer_learning,
-                             input_channels=train_dataloader.dataset.inputs)
+                             input_channels=train_dataloader.dataset.inputs, strategy=strategy, attention=attention)
 
     model.compile(
         keras.optimizers.Adam(lr),
@@ -143,7 +146,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
     with open(os.path.join(run_dir, 'result.json'), 'w') as fh:
         json.dump({
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
-            "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": STRATEGY, "attention": ATTENTION,
+            "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": strategy, "attention": bool(attention),
             "data": config.DATA_DIR, "augmentation": augmentation, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
@@ -170,6 +173,10 @@ if __name__ == "__main__":
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
     parser.add_argument("--skip-existing", action="store_true", help="skip if <runs-dir>/<run>/result.json exists")
     parser.add_argument("--runs-dir", default="runs", help="folder for the results, one sub-folder per run")
+    parser.add_argument("--strategy", choices=["concat", "average"], default=config.STRATEGY,
+                        help="middle / late fusion: how the two streams are fused")
+    parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
+                        help="middle / late fusion: 1 = CBAM attention after the fusion")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -178,7 +185,7 @@ if __name__ == "__main__":
     tf.random.set_seed(args.seed)
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
-                           args.skip_existing, args.runs_dir)
+                           args.skip_existing, args.runs_dir, args.strategy, bool(args.attention))
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 

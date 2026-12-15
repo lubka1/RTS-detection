@@ -34,7 +34,8 @@ def rgb_positions(channel_names):
     return None
 
 
-def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input_channels=None):
+def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input_channels=None, strategy=None,
+               attention=None):
     """
     Load and return a segmentation model based on fusion type and other settings.
 
@@ -42,8 +43,8 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
         fusion_type (str): 'early', 'middle', or 'late' fusion model type.
         N (int): Number of input channels for input2.
         M (int): Number of input channels for input1.
-        strategy (str): Fusion strategy for late fusion ('concat', 'average'). 
-        attention (str, optional): Attention mechanism to use ('grid', 'channel').
+        strategy (str, optional): middle / late fusion: 'concat' or 'average'; None = config.STRATEGY.
+        attention (bool, optional): middle / late fusion: CBAM after the fusion; None = config.ATTENTION.
         model_path (str, optional): Path to load saved weights.
         transfer_learning (bool, optional): ImageNet weights for the encoder(s); None = config.TL.
             See custom_models/pretrained.py (RGB filters on B04/B03/B02, zeros on the other channels).
@@ -54,6 +55,8 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
         keras.Model: Constructed and optionally preloaded model.
     """
     tl = TL if transfer_learning is None else transfer_learning
+    strategy = STRATEGY if strategy is None else strategy
+    attention = ATTENTION if attention is None else attention
     rgb = [rgb_positions(names) for names in input_channels] if input_channels else [None, None]
     if len(rgb) == 1:
         rgb = rgb + [None]
@@ -78,14 +81,14 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
             activation=config.activation,
             input_shape1=(None, None, M),
             input_shape2=(None, None, N),
-            strategy=STRATEGY,
-            attention=ATTENTION,
+            strategy=strategy,
+            attention=attention,
             transfer_learning=tl,
             rgb_idx1=rgb[0],
             rgb_idx2=rgb[1]
         )
     elif fusion_type == 'late':
-        model = construct_late_unet(M, N, transfer_learning=tl, rgb_idx=rgb)
+        model = construct_late_unet(M, N, transfer_learning=tl, rgb_idx=rgb, strategy=strategy, attention=attention)
     else:
         raise ValueError("Fusion type not recognized.")
     
@@ -97,7 +100,8 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
     return model
 
 
-def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_idx=(None, None)):
+def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_idx=(None, None), strategy=STRATEGY,
+                        attention=ATTENTION):
     """
     Construct a U-Net model using a late fusion strategy.
 
@@ -105,7 +109,7 @@ def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_id
         M (int): Number of input channels for first input.
         N (int): Number of input channels for second input.
         strategy (str): Fusion strategy ('concat', 'average').
-        attention (str, optional): Attention mechanism ('grid' or 'channel').
+        attention (bool): CBAM after the fusion (on the fused feature map).
         encoder_weights (str, optional): Encoder weights ('imagenet' or None).
 
     Returns:
@@ -127,16 +131,18 @@ def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_id
     features1 = model1_truncated(input1)
     features2 = model2_truncated(input2)
 
-    if ATTENTION == True:
-        print('With Attention')
-        features1 = attach_attention_module(features1)
-        features2 = attach_attention_module(features2)
-
     x = [features1, features2]
-    if STRATEGY == 'concat':
+    if strategy == 'concat':
         fusion_output = layers.Concatenate(axis=-1, name="concat_features")(x)
-    elif STRATEGY == 'average':
+    elif strategy == 'average':
         fusion_output = fusion.WeightedAverage(n_output=len(x))(x)
+    else:
+        raise ValueError(f"unknown fusion strategy {strategy!r} (use 'concat' or 'average')")
+
+    # Attention (CBAM) AFTER the fusion: with concat it sees both sensors' features together
+    if attention:
+        print('With Attention (after fusion)')
+        fusion_output = attach_attention_module(fusion_output)
 
     output = layers.Conv2D(
         filters=1, 

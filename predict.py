@@ -7,7 +7,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
-def main(fusion_type, model_path, channels="all", n=None):
+def main(fusion_type, model_path, channels="all", n=None, strategy=None, attention=None):
     """Loads a trained model and predicts on n random chips of the test regions."""
 
     # Load test dataset (same channels as in training)
@@ -19,7 +19,8 @@ def main(fusion_type, model_path, channels="all", n=None):
         M, N = sizes
 
     # Load the model with the trained weights
-    model = utils.load_model(fusion_type, N, M, model_path=model_path, transfer_learning=False)
+    model = utils.load_model(fusion_type, N, M, model_path=model_path, transfer_learning=False,
+                             strategy=strategy, attention=attention)
 
     # If no specific number of images is given, predict on all available images
     if n is None:
@@ -62,7 +63,11 @@ if __name__ == "__main__":
     parser.add_argument("--channels", nargs="+", default=["all"], help="the channels used in training (preset or names)")
     parser.add_argument("--n", type=int, help="Number of random images to predict on", default=None)
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
+    parser.add_argument("--strategy", choices=["concat", "average"], default=config.STRATEGY,
+                        help="middle / late fusion: the strategy used in training")
+    parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
+                        help="middle / late fusion: 1 if the model was trained with attention")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
-    main(args.fusion, args.model_path, args.channels, n=args.n)
+    main(args.fusion, args.model_path, args.channels, n=args.n, strategy=args.strategy, attention=bool(args.attention))

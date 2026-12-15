@@ -243,12 +243,6 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
         interm_2[-i*(n_upsample_blocks+1)+(n_upsample_blocks+1)*(n_upsample_blocks-1)] = skip_layers_list_2[i]
     interm_2[(n_upsample_blocks+1)*n_upsample_blocks] = backbone2.output
 
-    # Apply attention to each element of the intermediate grid
-    if attention:
-        interm_1 = [cbam.attach_attention_module(f) if f is not None else None for f in interm_1]
-        interm_2 = [cbam.attach_attention_module(f) if f is not None else None for f in interm_2]
-        print('With Attention')
-
     if strategy == 'average':
         interm = [
             fusion.WeightedAverage(n_output=sum(x is not None for x in [x1, x2]))([x for x in [x1, x2] if x is not None])
@@ -257,6 +251,12 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
         ]
     else: #strategy == 'concat'
         interm = [Concatenate()(inputs=[x1, x2]) if x1 is not None else x2 for x1, x2 in zip(interm_1, interm_2)]
+
+    # Attention (CBAM) AFTER the fusion, on every fused feature map: with concat it sees the Sentinel-1 + DEM and the
+    # Sentinel-2 features together, so it can weigh the two sensors against each other.
+    if attention:
+        interm = [cbam.attach_attention_module(f) if f is not None else None for f in interm]
+        print('With Attention (after fusion)')
 
     for j in range(n_upsample_blocks):
         for i in range(n_upsample_blocks-j):

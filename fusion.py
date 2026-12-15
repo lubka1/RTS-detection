@@ -3,18 +3,17 @@ from tensorflow.keras import layers, Model
 
 class WeightedAverage(layers.Layer):
     """
-    Weighted average fusion of multiple input tensors. 
-    Averages the features from different sources using a learnable softmax weight.
-    
+    Weighted average fusion of multiple input tensors.
+    Averages the features from different sources using a learnable softmax weight: one weight per source,
+    the same for all channels and pixels. Starts as an equal average (all weights 0 -> softmax 1/n).
+
     Args:
-        n_output (int): Number of output channels.
+        n_output (int): Number of inputs (sources) to average.
     """
-    def __init__(self, n_output):
-        super(WeightedAverage, self).__init__()
-        self.W = tf.Variable(
-            initial_value=tf.random.uniform(shape=[1, 1, n_output], minval=0, maxval=1),
-            trainable=True
-        )
+    def __init__(self, n_output, **kwargs):
+        super(WeightedAverage, self).__init__(**kwargs)
+        # add_weight (not a plain tf.Variable): only then is the weight trained and saved in Keras 3
+        self.W = self.add_weight(shape=(1, 1, n_output), initializer="zeros", trainable=True, name="fusion_weights")
 
     def call(self, inputs):
         inputs = [tf.expand_dims(i, -1) for i in inputs]    # inputs: list of tensors of shape [(n_batch, n_feat), ..., (n_batch, n_feat)]

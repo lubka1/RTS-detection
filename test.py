@@ -8,7 +8,7 @@ import data_utils
 import tensorflow.keras as keras
 
 
-def main(fusion_type, model_path, channels="all"):
+def main(fusion_type, model_path, channels="all", strategy=None, attention=None):
     """Loads a trained model and evaluates it on the test regions (see data_utils.py)."""
 
     # Load test dataset (same channels as in training)
@@ -21,7 +21,8 @@ def main(fusion_type, model_path, channels="all"):
     print(f"[INFO] test chips: {len(test_dataset)} | channels: {' '.join(test_dataset.channels)}")
 
     # Load the model with weights (no ImageNet download needed, the weights are overwritten)
-    model = utils.load_model(fusion_type, N, M, model_path=model_path, transfer_learning=False)
+    model = utils.load_model(fusion_type, N, M, model_path=model_path, transfer_learning=False,
+                             strategy=strategy, attention=attention)
 
     # make sure its the same from training
     model.compile(optimizer=config.optim,  #
@@ -44,7 +45,11 @@ if __name__ == "__main__":
     parser.add_argument("--model_path", type=str, required=True, help="Path to the trained model weights")
     parser.add_argument("--channels", nargs="+", default=["all"], help="the channels used in training (preset or names)")
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
+    parser.add_argument("--strategy", choices=["concat", "average"], default=config.STRATEGY,
+                        help="middle / late fusion: the strategy used in training")
+    parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
+                        help="middle / late fusion: 1 if the model was trained with attention")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
-    main(args.fusion, args.model_path, args.channels)
+    main(args.fusion, args.model_path, args.channels, strategy=args.strategy, attention=bool(args.attention))
