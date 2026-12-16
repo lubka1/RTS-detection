@@ -44,6 +44,8 @@ CHANNEL_SETS = {
     "s2": S2_GROUP,                                      # 11: Sentinel-2 + NDVI only (no-fusion baseline)
     "no_last5": [c for c in ALL_CHANNELS                 # 10: without the 5 channels ranked last by Fisher
                  if c not in ("B05", "B06", "B07", "VH", "rel_elev_m")],
+    "s2_s1": S2_GROUP + ["VV", "VH"],                    # 13: Sentinel-2 + NDVI + Sentinel-1 (no DEM)
+    "s2_dem": S2_GROUP + ["slope_deg", "rel_elev_m"],    # 13: Sentinel-2 + NDVI + DEM (no Sentinel-1)
 }
 
 REGION_OF_EPSG = {32607: "train", 32608: "train", 32611: "train", 32647: "train", 32648: "train",
@@ -53,7 +55,7 @@ CLIP = 8.0
 
 
 def resolve_channels(channels="all"):
-    """Preset name ('all', 's2', 'no_last5'), or a list of channel names -> list of names in standard order."""
+    """Preset name (see CHANNEL_SETS), or a list of channel names -> list of names in standard order."""
     if channels is None:
         channels = "all"
     if isinstance(channels, str):

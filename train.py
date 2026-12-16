@@ -166,7 +166,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fusion", type=str, required=True, choices=["early", "middle", "late"], help="Select fusion mode")
     parser.add_argument("--channels", nargs="+", default=["all"],
-                        help="preset (all, s2, no_last5) or channel names, e.g. --channels B02 B03 B04 NDVI slope_deg")
+                        help="preset (all, s2, no_last5, s2_s1, s2_dem) or channel names, e.g. --channels B02 B03 B04 NDVI slope_deg")
     parser.add_argument("--tl", type=int, choices=[0, 1], default=int(config.TL), help="1 = ImageNet transfer learning")
     parser.add_argument("--seed", type=int, default=config.SEED)
     parser.add_argument("--lr", type=float, default=config.LR, help="initial learning rate")
