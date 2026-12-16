@@ -16,6 +16,20 @@ def ResNet50(input_shape, input_tensor=None, weights=None, classes=1000, include
 
     return model
 
+def ResNet34(input_shape, input_tensor=None, weights=None, classes=1000, include_top=True):
+    """ResNet-34: basic blocks (two 3 x 3 convolutions), 3-4-6-3 units, same layer names as ResNet50 ('one_...')."""
+    model = mid_build_resnet(input_tensor=input_tensor,
+                         input_shape=input_shape,
+                         repetitions=(3, 4, 6, 3),
+                         classes=classes,
+                         include_top=include_top,
+                         block_type='basic',
+                         name_prefix='one')
+    model.name = 'resnet34'
+    print('Initialize resnet34')
+
+    return model
+
 def MidResNet50(input_shape, input_tensor=None, weights=None, classes=1000, include_top=True):
     model = mid_build_resnet(input_tensor=input_tensor,
                          input_shape=input_shape,

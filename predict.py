@@ -7,7 +7,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
-def main(fusion_type, model_path, channels="all", n=None, strategy=None, attention=None):
+def main(fusion_type, model_path, channels="all", n=None, strategy=None, attention=None, backbone=None):
     """Loads a trained model and predicts on n random chips of the test regions."""
 
     # Load test dataset (same channels as in training)
@@ -20,7 +20,7 @@ def main(fusion_type, model_path, channels="all", n=None, strategy=None, attenti
 
     # Load the model with the trained weights
     model = utils.load_model(fusion_type, N, M, model_path=model_path, transfer_learning=False,
-                             strategy=strategy, attention=attention)
+                             strategy=strategy, attention=attention, backbone=backbone)
 
     # If no specific number of images is given, predict on all available images
     if n is None:
@@ -67,7 +67,10 @@ if __name__ == "__main__":
                         help="middle / late fusion: the strategy used in training")
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 if the model was trained with attention")
+    parser.add_argument("--backbone", choices=["resnet50", "resnet34"], default=config.BACKBONE,
+                        help="the --backbone used in training")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
-    main(args.fusion, args.model_path, args.channels, n=args.n, strategy=args.strategy, attention=bool(args.attention))
+    main(args.fusion, args.model_path, args.channels, n=args.n, strategy=args.strategy, attention=bool(args.attention),
+         backbone=args.backbone)

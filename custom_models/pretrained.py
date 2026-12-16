@@ -1,8 +1,8 @@
-"""ImageNet weights for the custom ResNet-50 encoders (custom_models/classification, layer names '<prefix>_...').
+"""ImageNet weights for the custom ResNet encoders (custom_models/classification, layer names '<prefix>_...').
 
-The custom ResNet-50 is the MXNet-converted ResNet-50 of qubvel/classification_models with a name prefix
-('one' for 'resnet50', 'mid' for 'midresnet50'), so its ImageNet weights are that package's file, copied layer by
-layer by name (all 103 layers with weights except the input normalisation bn_data).
+The custom ResNet-50 / ResNet-34 are the MXNet-converted ResNets of qubvel/classification_models with a name prefix
+('one' for 'resnet50' and 'resnet34', 'mid' for 'midresnet50'), so their ImageNet weights are that package's files,
+copied layer by layer by name (every layer with weights except the input normalisation bn_data).
 
 First convolution (conv0, 7 x 7 x 3 x 64 in ImageNet), adapted to the number of input channels C:
   * input that contains the colour bands (rgb_idx = positions of B04, B03, B02): the ImageNet red / green / blue
@@ -17,27 +17,29 @@ import h5py
 import numpy as np
 from tensorflow import keras
 
-URL = "https://github.com/qubvel/classification_models/releases/download/0.0.1/resnet50_imagenet_1000_no_top.h5"
-MD5 = "db3b217156506944570ac220086f09b6"
-PREFIX = {"resnet50": "one", "midresnet50": "mid"}     # backbone name -> layer-name prefix
+RELEASE = "https://github.com/qubvel/classification_models/releases/download/0.0.1/"
+FILES = {"resnet50": ("resnet50_imagenet_1000_no_top.h5", "db3b217156506944570ac220086f09b6"),
+         "resnet34": ("resnet34_imagenet_1000_no_top.h5", "8caaa0ad39d927cb8ba5385bf945d582")}
+PREFIX = {"resnet50": "one", "resnet34": "one", "midresnet50": "mid"}     # backbone name -> layer-name prefix
+ARCH = {"resnet50": "resnet50", "resnet34": "resnet34", "midresnet50": "resnet50"}   # backbone -> weights file
 
-_weights = None
+_weights = {}
 
 
-def imagenet_weights():
-    """{layer name: [arrays]} of the ImageNet ResNet-50 (downloaded once to ~/.keras/models)."""
-    global _weights
-    if _weights is None:
-        path = keras.utils.get_file("resnet50_imagenet_1000_no_top.h5", URL, cache_subdir="models", file_hash=MD5)
+def imagenet_weights(arch="resnet50"):
+    """{layer name: [arrays]} of the ImageNet ResNet `arch` (downloaded once to ~/.keras/models)."""
+    if arch not in _weights:
+        fname, md5 = FILES[arch]
+        path = keras.utils.get_file(fname, RELEASE + fname, cache_subdir="models", file_hash=md5)
         dec = lambda s: s.decode() if isinstance(s, bytes) else s
-        _weights = {}
+        _weights[arch] = {}
         with h5py.File(path, "r") as f:
             g = f["model_weights"] if "model_weights" in f else f
             for name in map(dec, g.attrs["layer_names"]):
                 names = [dec(w) for w in g[name].attrs["weight_names"]]
                 if names:
-                    _weights[name] = [np.array(g[name][w]) for w in names]
-    return _weights
+                    _weights[arch][name] = [np.array(g[name][w]) for w in names]
+    return _weights[arch]
 
 
 def first_conv(kernel, n_channels, rgb_idx=None):
@@ -52,9 +54,9 @@ def first_conv(kernel, n_channels, rgb_idx=None):
 
 
 def load_imagenet_resnet50(backbone, backbone_name, rgb_idx=None):
-    """Copy the ImageNet weights into a custom ResNet-50 backbone (in place)."""
+    """Copy the ImageNet weights into a custom ResNet backbone (ResNet-50 or ResNet-34, in place)."""
     prefix = PREFIX[backbone_name] + "_"
-    weights = imagenet_weights()
+    weights = imagenet_weights(ARCH[backbone_name])
     loaded, missing = 0, []
     for layer in backbone.layers:
         if not layer.weights:

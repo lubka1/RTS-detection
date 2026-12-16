@@ -4,7 +4,7 @@ For every run folder (with result.json and best.weights.h5) and every split, wri
     <run>/logits_<split>.npz   logits  (n, 256, 256) float16   score before the sigmoid, p = sigmoid(logit)
                                mask    (n, 256, 256) uint8     true slump mask
                                names   (n,)                    chip file names, same order as data_utils
-The model is rebuilt from result.json (fusion, channels, strategy, attention) and the logits are read from its last
+The model is rebuilt from result.json (fusion, channels, strategy, attention, backbone) and the logits are read from its last
 convolution ('final_conv'), before the sigmoid, so temperature scaling can use them directly. As a check, the IoU at
 p > 0.5 on the validation chips is printed next to best_val_iou from training (they should agree).
 
@@ -76,7 +76,7 @@ def export(run_dir, splits, data_dir, batch_size=8, overwrite=False, tta=False):
             N, M = (sizes[0], None) if r["fusion"] == "early" else (sizes[1], sizes[0])
             full = utils.load_model(r["fusion"], N, M, model_path=weights, transfer_learning=False,
                                     input_channels=ds.inputs, strategy=r.get("strategy"),
-                                    attention=r.get("attention"))
+                                    attention=r.get("attention"), backbone=r.get("backbone", "resnet50"))
             model = keras.Model(full.inputs, full.get_layer("final_conv").output)
             predict = lambda x: np.asarray(model(x, training=False))[..., 0].astype(np.float32)
 

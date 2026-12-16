@@ -35,7 +35,7 @@ def rgb_positions(channel_names):
 
 
 def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input_channels=None, strategy=None,
-               attention=None):
+               attention=None, backbone=None):
     """
     Load and return a segmentation model based on fusion type and other settings.
 
@@ -50,6 +50,7 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
             See custom_models/pretrained.py (RGB filters on B04/B03/B02, zeros on the other channels).
         input_channels (list, optional): channel names of each input, e.g. dataset.inputs from data_utils;
             needed to put the ImageNet RGB filters on B04/B03/B02.
+        backbone (str, optional): encoder of early fusion, 'resnet50' or 'resnet34'; None = config.BACKBONE.
 
     Returns:
         keras.Model: Constructed and optionally preloaded model.
@@ -57,6 +58,9 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
     tl = TL if transfer_learning is None else transfer_learning
     strategy = STRATEGY if strategy is None else strategy
     attention = ATTENTION if attention is None else attention
+    backbone = BACKBONE if backbone is None else backbone
+    if backbone != BACKBONE and fusion_type != 'early':
+        raise ValueError(f"backbone {backbone} is only set up for early fusion")
     rgb = [rgb_positions(names) for names in input_channels] if input_channels else [None, None]
     if len(rgb) == 1:
         rgb = rgb + [None]
@@ -64,7 +68,7 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
     if fusion_type == 'early':
         #model = sm.Unet(
         model = Xnet(
-            BACKBONE,
+            backbone,
             encoder_weights=None,
             classes=1,
             activation=config.activation,

@@ -43,7 +43,8 @@ ATTENTION = config.ATTENTION
 
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
-                skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION, loss="focal_dice"):
+                skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION, loss="focal_dice",
+                backbone=BACKBONE):
 
     """
     Train the fusion model based on selected configuration.
@@ -60,6 +61,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         strategy (str): middle / late fusion: 'concat', 'average' or 'gated' (default config.STRATEGY).
         attention (bool): middle / late fusion: CBAM after the fusion (default config.ATTENTION).
         loss (str): training loss, see losses.py ('focal_dice' default; others are added to the run name).
+        backbone (str): encoder, 'resnet50' (default config.BACKBONE) or 'resnet34' (early fusion; added to the name).
 
     Returns:
         float: Best validation IoU score.
@@ -72,6 +74,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         run_name += f"_{strategy}{'_att' if attention else ''}"
     if loss != "focal_dice":
         run_name += f"_{loss}"
+    if backbone != BACKBONE:
+        run_name += f"_{backbone}"
     run_dir = os.path.join(runs_dir, run_name)
     augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
@@ -96,7 +100,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "epochs": EPOCHS,
             "batch_size": batch_size,
             "learning_rate": lr,
-            "backbone": BACKBONE,
+            "backbone": backbone,
             "strategy": strategy,
             "attention": attention,
             "transfer_learning": transfer_learning,
@@ -112,7 +116,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
     train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans)
 
     model = utils.load_model(fusion_type, N, M, transfer_learning=transfer_learning,
-                             input_channels=train_dataloader.dataset.inputs, strategy=strategy, attention=attention)
+                             input_channels=train_dataloader.dataset.inputs, strategy=strategy, attention=attention,
+                             backbone=backbone)
 
     model.compile(
         keras.optimizers.Adam(lr),
@@ -152,7 +157,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         json.dump({
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
             "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": strategy, "attention": bool(attention),
-            "data": config.DATA_DIR, "augmentation": augmentation, "loss": loss, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "data": config.DATA_DIR, "augmentation": augmentation, "loss": loss, "backbone": backbone,
+            "params": int(model.count_params()), "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
             "finished": datetime.now().isoformat(timespec="seconds"),
@@ -183,6 +189,8 @@ if __name__ == "__main__":
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 = CBAM attention after the fusion")
     parser.add_argument("--loss", choices=losses.LOSSES, default="focal_dice", help="training loss (losses.py)")
+    parser.add_argument("--backbone", choices=["resnet50", "resnet34"], default=config.BACKBONE,
+                        help="encoder (resnet34 only for early fusion)")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -191,7 +199,8 @@ if __name__ == "__main__":
     tf.random.set_seed(args.seed)
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
-                           args.skip_existing, args.runs_dir, args.strategy, bool(args.attention), args.loss)
+                           args.skip_existing, args.runs_dir, args.strategy, bool(args.attention), args.loss,
+                           args.backbone)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 
