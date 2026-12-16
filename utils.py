@@ -50,7 +50,8 @@ def load_model(fusion_type, N, M, model_path=None, transfer_learning=None, input
             See custom_models/pretrained.py (RGB filters on B04/B03/B02, zeros on the other channels).
         input_channels (list, optional): channel names of each input, e.g. dataset.inputs from data_utils;
             needed to put the ImageNet RGB filters on B04/B03/B02.
-        backbone (str, optional): encoder of early fusion, 'resnet50' or 'resnet34'; None = config.BACKBONE.
+        backbone (str, optional): encoder of early fusion, 'resnet50', 'resnet34' or 'resnet18';
+            None = config.BACKBONE.
 
     Returns:
         keras.Model: Constructed and optionally preloaded model.

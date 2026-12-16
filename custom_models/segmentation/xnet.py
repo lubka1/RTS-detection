@@ -99,6 +99,7 @@ DEFAULT_SKIP_CONNECTIONS = {
                         ),
 }
 DEFAULT_SKIP_CONNECTIONS['resnet34'] = DEFAULT_SKIP_CONNECTIONS['resnet50']   # same layer names, basic blocks
+DEFAULT_SKIP_CONNECTIONS['resnet18'] = DEFAULT_SKIP_CONNECTIONS['resnet50']
 
 
 def Xnet(backbone_name='vgg16',
@@ -289,13 +290,14 @@ def get_layer_number(model, layer_name):
     raise ValueError('No layer with name {} in  model {}.'.format(layer_name, model.name))
 
 
-from custom_models.classification.models import MidResNet50, ResNet50, ResNet34
+from custom_models.classification.models import MidResNet50, ResNet50, ResNet34, ResNet18
 
 
 backbones = {
 
     "resnet50": ResNet50,
     "resnet34": ResNet34,
+    "resnet18": ResNet18,
     "midresnet50": MidResNet50,
 
 

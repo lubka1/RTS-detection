@@ -49,7 +49,7 @@ if __name__ == "__main__":
                         help="middle / late fusion: the strategy used in training")
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 if the model was trained with attention")
-    parser.add_argument("--backbone", choices=["resnet50", "resnet34"], default=config.BACKBONE,
+    parser.add_argument("--backbone", choices=["resnet50", "resnet34", "resnet18"], default=config.BACKBONE,
                         help="the --backbone used in training")
 
     args = parser.parse_args()

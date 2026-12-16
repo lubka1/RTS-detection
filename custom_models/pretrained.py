@@ -1,7 +1,7 @@
 """ImageNet weights for the custom ResNet encoders (custom_models/classification, layer names '<prefix>_...').
 
-The custom ResNet-50 / ResNet-34 are the MXNet-converted ResNets of qubvel/classification_models with a name prefix
-('one' for 'resnet50' and 'resnet34', 'mid' for 'midresnet50'), so their ImageNet weights are that package's files,
+The custom ResNet-50 / ResNet-34 / ResNet-18 are the MXNet-converted ResNets of qubvel/classification_models with a
+name prefix ('one' for 'resnet50', 'resnet34' and 'resnet18', 'mid' for 'midresnet50'), so their ImageNet weights are that package's files,
 copied layer by layer by name (every layer with weights except the input normalisation bn_data).
 
 First convolution (conv0, 7 x 7 x 3 x 64 in ImageNet), adapted to the number of input channels C:
@@ -19,9 +19,10 @@ from tensorflow import keras
 
 RELEASE = "https://github.com/qubvel/classification_models/releases/download/0.0.1/"
 FILES = {"resnet50": ("resnet50_imagenet_1000_no_top.h5", "db3b217156506944570ac220086f09b6"),
-         "resnet34": ("resnet34_imagenet_1000_no_top.h5", "8caaa0ad39d927cb8ba5385bf945d582")}
-PREFIX = {"resnet50": "one", "resnet34": "one", "midresnet50": "mid"}     # backbone name -> layer-name prefix
-ARCH = {"resnet50": "resnet50", "resnet34": "resnet34", "midresnet50": "resnet50"}   # backbone -> weights file
+         "resnet34": ("resnet34_imagenet_1000_no_top.h5", "8caaa0ad39d927cb8ba5385bf945d582"),
+         "resnet18": ("resnet18_imagenet_1000_no_top.h5", "318e3ac0cd98d51e917526c9f62f0b50")}
+PREFIX = {"resnet50": "one", "resnet34": "one", "resnet18": "one", "midresnet50": "mid"}   # backbone -> name prefix
+ARCH = {"resnet50": "resnet50", "resnet34": "resnet34", "resnet18": "resnet18", "midresnet50": "resnet50"}
 
 _weights = {}
 
@@ -54,7 +55,7 @@ def first_conv(kernel, n_channels, rgb_idx=None):
 
 
 def load_imagenet_resnet50(backbone, backbone_name, rgb_idx=None):
-    """Copy the ImageNet weights into a custom ResNet backbone (ResNet-50 or ResNet-34, in place)."""
+    """Copy the ImageNet weights into a custom ResNet backbone (ResNet-50, -34 or -18, in place)."""
     prefix = PREFIX[backbone_name] + "_"
     weights = imagenet_weights(ARCH[backbone_name])
     loaded, missing = 0, []

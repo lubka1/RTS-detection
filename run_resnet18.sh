@@ -1,8 +1,9 @@
 #!/bin/bash
-# Smaller encoder: early fusion with ResNet-34 instead of ResNet-50 (UNet++, all 15 channels, no blur, lr 3e-4,
-# seeds 1-6, 6 runs), transfer learning or from scratch as in run_early_noblur.sh (ImageNet ResNet-34 weights from
+# Smaller encoder: early fusion with ResNet-18 instead of ResNet-50 (UNet++, all 15 channels, no blur, lr 3e-4,
+# seeds 1-6, 6 runs), transfer learning or from scratch as in run_early_noblur.sh (ImageNet ResNet-18 weights from
 # qubvel/classification_models, first layer adapted as for ResNet-50, see custom_models/pretrained.py).
-# ResNet-50 has about 23 M encoder parameters for 634 training chips; a smaller encoder may overfit less.
+# The whole model has 34.4 M parameters with ResNet-50 and 17.0 M with ResNet-18 (634 training chips); a smaller
+# model may overfit less. (ResNet-34, 27.1 M, is also available: --backbone resnet34.)
 # Compared with the early-fusion baseline (run_early_noblur.sh, ResNet-50), 6 vs 6 seeds, exact two-sided
 # permutation test.
 # Trains on the data with the per-scene Sentinel-2 offset (data_utils.s2_offsets); the baseline trained before it.
@@ -10,7 +11,7 @@
 # Runs that already have a result.json are skipped, so the script can simply be started again after a crash.
 #
 # On the GPU workstation:
-#     bash run_resnet34.sh 2>&1 | tee -a runs_noblur/resnet34_log.txt
+#     bash run_resnet18.sh 2>&1 | tee -a runs_noblur/resnet18_log.txt
 set -e
 cd "$(dirname "$0")"
 DATA=${DATA:-data_fixed}
@@ -45,14 +46,14 @@ if sys.argv[1] == "tl":
     print(int(tl == "tl"))
     sys.exit()
 
-r34 = results(tl, "_resnet34")
-r = {"early ResNet-50": early[tl], "early ResNet-34": iou(r34)}
+small = results(tl, "_resnet18")
+r = {"early ResNet-50": early[tl], "early ResNet-18": iou(small)}
 print(f"\n=== smaller encoder, without blur ({tl}, all channels, lr 3e-4, seeds 1-6) ===")
-print(f"ResNet-34 model: {r34[0]['params'] / 1e6:.1f} M parameters")
+print(f"ResNet-18 model: {small[0]['params'] / 1e6:.1f} M parameters")
 print("best validation IoU, mean +- sd")
 for k, v in r.items():
     print(f"  {k:16s} {v.mean():.4f} +- {v.std(ddof=1):.4f}   seeds: {', '.join(f'{x:.4f}' for x in v)}")
-a, b = "early ResNet-34", "early ResNet-50"
+a, b = "early ResNet-18", "early ResNet-50"
 p = perm_p(r[a], r[b])
 print("\ncomparison (difference of the means, exact permutation test 6 vs 6)")
 print(f"  {a} vs {b}   {r[a].mean() - r[b].mean():+.4f}   p = {p:.3f}{'   significant at 0.05' if p < 0.05 else ''}")
@@ -62,9 +63,9 @@ EOF
 TL=$(analyse tl)
 echo "used: $([ $TL = 1 ] && echo 'transfer learning' || echo 'from scratch') (higher mean in run_early_noblur.sh)"
 
-echo "=== early fusion, ResNet-34 encoder (seeds 1-6) ==="
+echo "=== early fusion, ResNet-18 encoder (seeds 1-6) ==="
 for seed in 1 2 3 4 5 6; do
-  python train.py --fusion early --backbone resnet34 --channels all --data "$DATA" --runs-dir runs_noblur \
+  python train.py --fusion early --backbone resnet18 --channels all --data "$DATA" --runs-dir runs_noblur \
                   --skip-existing --lr 3e-4 --tl $TL --seed $seed
 done
 

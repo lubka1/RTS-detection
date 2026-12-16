@@ -61,7 +61,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         strategy (str): middle / late fusion: 'concat', 'average' or 'gated' (default config.STRATEGY).
         attention (bool): middle / late fusion: CBAM after the fusion (default config.ATTENTION).
         loss (str): training loss, see losses.py ('focal_dice' default; others are added to the run name).
-        backbone (str): encoder, 'resnet50' (default config.BACKBONE) or 'resnet34' (early fusion; added to the name).
+        backbone (str): encoder, 'resnet50' (default config.BACKBONE), 'resnet34' or 'resnet18' (early fusion;
+            added to the run name).
 
     Returns:
         float: Best validation IoU score.
@@ -189,8 +190,8 @@ if __name__ == "__main__":
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 = CBAM attention after the fusion")
     parser.add_argument("--loss", choices=losses.LOSSES, default="focal_dice", help="training loss (losses.py)")
-    parser.add_argument("--backbone", choices=["resnet50", "resnet34"], default=config.BACKBONE,
-                        help="encoder (resnet34 only for early fusion)")
+    parser.add_argument("--backbone", choices=["resnet50", "resnet34", "resnet18"], default=config.BACKBONE,
+                        help="encoder (resnet34 / resnet18 only for early fusion)")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
