@@ -1,7 +1,7 @@
 """PR project / thesis: turn the repaired patches into normalised arrays with the region split.
 
 Channels available (choose with --channels, default = all 15):
-  Sentinel-2 L2A surface reflectance B02 B03 B04 B05 B06 B07 B08 B8A B11 B12   ((DN - 1000) / 10000)
+  Sentinel-2 L2A surface reflectance B02 B03 B04 B05 B06 B07 B08 B8A B11 B12   ((DN - offset) / 10000, offset 1000 or 0 per scene)
   NDVI                                                                          ((B08 - B04) / (B08 + B04), clipped to [-1, 1])
   Sentinel-1 VV VH (dB)
   ArcticDEM slope_deg, rel_elev_m (stored as (dh + 50) * 300)
@@ -46,10 +46,40 @@ OUT = args.out
 os.makedirs(OUT, exist_ok=True)
 
 
+NO_OFFSET_P1 = 600
+
+
+def s2_offsets(src):
+    """DN offset (1000.0 or 0.0) of every Sentinel-2 scene, keyed by (acquisition time, EPSG).
+
+    L2A products from processing baseline 04.00 on store DN = 10000 * reflectance + 1000; older products have no
+    offset, and this data mixes both. The files carry no processing metadata, so the offset is detected per scene:
+    without it, dark surfaces put the blue band (B02) far below 1000; with it, hardly any valid value is below 1000.
+    A scene whose 1st percentile of valid B02 values is below NO_OFFSET_P1 has no offset.
+    """
+    b02 = {}
+    for f in sorted(glob.glob(os.path.join(src, "*", "S2", "*.tif"))):
+        with rasterio.open(f) as r:
+            s2 = r.read()
+            scene = (os.path.basename(f).split("_")[0], r.crs.to_epsg())
+        b02.setdefault(scene, []).append(s2[0][(s2 > 0).all(0)])
+    offsets = {}
+    for scene, v in b02.items():
+        v = np.concatenate(v)
+        offsets[scene] = 0.0 if v.size and np.percentile(v, 1) < NO_OFFSET_P1 else 1000.0
+    return offsets
+
+
+OFFSETS = s2_offsets(args.src)
+NO_OFFSET = [f"{t}_EPSG{e}" for t, e in sorted(s for s, o in OFFSETS.items() if o == 0)]
+print(f"Sentinel-2 scenes without the +1000 offset: {NO_OFFSET or 'none'}", flush=True)
+
+
 def read_chip(split_dir, name):
     """All 15 channels (H x W x 15) + validity of each value + mask."""
     with rasterio.open(os.path.join(split_dir, "S2", name)) as r:
         s2 = r.read().astype(np.float32)
+        scene = (name.split("_")[0], r.crs.to_epsg())
     with rasterio.open(os.path.join(split_dir, "S1", name)) as r:
         s1 = r.read().astype(np.float32)
     with rasterio.open(os.path.join(split_dir, "DEM", name)) as r:
@@ -57,7 +87,7 @@ def read_chip(split_dir, name):
     with rasterio.open(os.path.join(split_dir, "Masks", name)) as r:
         y = (r.read(1) > 0).astype(np.uint8)
     s2_ok = (s2 > 0).all(0)                                   # cloud-masked pixels are 0 in every band
-    refl = (s2 - 1000.0) / 10000.0
+    refl = (s2 - OFFSETS[scene]) / 10000.0                     # offset 1000 or 0, per scene
     den = refl[6] + refl[2]
     ndvi = np.clip((refl[6] - refl[2]) / np.where(np.abs(den) < 1e-6, 1e-6, den), -1, 1)
     dem[1] = dem[1] / 300.0 - 50.0
@@ -83,7 +113,8 @@ for split_dir, name, _ in chips["train"]:
 mean = s / n
 std = np.sqrt(s2sum / n - mean ** 2)
 json.dump({"channels": args.channels, "mean": mean.tolist(), "std": std.tolist(), "source": args.src,
-           "s2": "reflectance = (DN - 1000) / 10000", "rel_elev": "metres = value / 300 - 50",
+           "s2": "reflectance = (DN - offset) / 10000, offset 1000 or 0 per scene",
+           "s2_scenes_without_offset": NO_OFFSET, "rel_elev": "metres = value / 300 - 50",
            "missing": "set to 0 after normalisation", "clip": "[-8, 8] after normalisation (step 2)"},
           open(os.path.join(OUT, "norm_stats.json"), "w"), indent=2)
 
