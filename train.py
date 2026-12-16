@@ -126,7 +126,10 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         metrics = [
             keras.metrics.BinaryIoU(target_class_ids=[1], threshold=0.5),
             utils.f_score
-        ]
+        ],
+        # XLA on the GPU cannot compile the gradient of the per-image loop (tf.map_fn) in the Lovasz hinge,
+        # so the Lovasz losses train without XLA; all other losses keep the Keras default ("auto")
+        jit_compile=False if loss.startswith("lovasz") else "auto"
     )
 
     callbacks = [
