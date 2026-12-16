@@ -5,7 +5,7 @@ import warnings
 os.environ["SM_FRAMEWORK"] = "tf.keras"
 os.environ['CUDA_VISIBLE_DEVICES'] = '0'
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0" # oneDNN can introduce floating-point variability, turn it off
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # Disable most TensorFlow logs
+os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '2')  # Disable most TensorFlow logs (train.py sets 3 before this)
 warnings.filterwarnings("ignore")          # Disable Python warnings
 os.environ["TF_XLA_FLAGS"] = "--tf_xla_enable_xla_devices=false"
  

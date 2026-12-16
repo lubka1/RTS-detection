@@ -14,3 +14,5 @@ wandb_model.keras
 data/
 # written by data_utils.py on first use
 data_fixed/norm_stats.json
+# predicted scores written by export_logits.py (large; stay on the workstation)
+logits_*.npz

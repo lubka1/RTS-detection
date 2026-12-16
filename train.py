@@ -6,6 +6,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 import config
 import utils
 import data_utils
+import losses
 
 import json
 import time
@@ -42,7 +43,7 @@ ATTENTION = config.ATTENTION
 
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
-                skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION):
+                skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION, loss="focal_dice"):
 
     """
     Train the fusion model based on selected configuration.
@@ -58,6 +59,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         runs_dir (str): folder for the results, one sub-folder per run.
         strategy (str): middle / late fusion: 'concat' or 'average' (default config.STRATEGY).
         attention (bool): middle / late fusion: CBAM after the fusion (default config.ATTENTION).
+        loss (str): training loss, see losses.py ('focal_dice' default; others are added to the run name).
 
     Returns:
         float: Best validation IoU score.
@@ -68,6 +70,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
                 f"_lr{lr:.0e}_s{seed}")
     if fusion_type in ("middle", "late"):
         run_name += f"_{strategy}{'_att' if attention else ''}"
+    if loss != "focal_dice":
+        run_name += f"_{loss}"
     run_dir = os.path.join(runs_dir, run_name)
     augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
@@ -99,6 +103,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "seed": seed,
             "data": config.DATA_DIR,
             "augmentation": augmentation,
+            "loss": loss,
         },
         sync_tensorboard=False,
         #settings=wandb.Settings(_disable_stats=True)  # Asynchronous upload and no summary stats (system metrics like CPU/GPU usage, memory usage)
@@ -111,7 +116,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
 
     model.compile(
         keras.optimizers.Adam(lr),
-        config.total_loss,
+        losses.get_loss(loss),
         metrics = [
             keras.metrics.BinaryIoU(target_class_ids=[1], threshold=0.5),
             utils.f_score
@@ -147,7 +152,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         json.dump({
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
             "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": strategy, "attention": bool(attention),
-            "data": config.DATA_DIR, "augmentation": augmentation, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "data": config.DATA_DIR, "augmentation": augmentation, "loss": loss, "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
             "finished": datetime.now().isoformat(timespec="seconds"),
@@ -177,6 +182,7 @@ if __name__ == "__main__":
                         help="middle / late fusion: how the two streams are fused")
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 = CBAM attention after the fusion")
+    parser.add_argument("--loss", choices=losses.LOSSES, default="focal_dice", help="training loss (losses.py)")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -185,7 +191,7 @@ if __name__ == "__main__":
     tf.random.set_seed(args.seed)
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
-                           args.skip_existing, args.runs_dir, args.strategy, bool(args.attention))
+                           args.skip_existing, args.runs_dir, args.strategy, bool(args.attention), args.loss)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 
