@@ -25,6 +25,31 @@ class WeightedAverage(layers.Layer):
 
 
 
+class GatedResidualFusion(layers.Layer):
+    """
+    Gated residual fusion of an auxiliary stream into a main stream (same number of channels):
+
+        fused = x_main + gate * proj(x_aux),   gate = sigmoid(conv1x1([x_main, x_aux]))
+
+    Here x_main = Sentinel-2 features and x_aux = Sentinel-1 + DEM features. The gate is learned per pixel and channel
+    from both streams, so the network decides where the radar / terrain features should correct the optical ones.
+    proj is initialised with zeros: the fusion starts as the Sentinel-2 features alone and adds Sentinel-1 + DEM only
+    as far as training finds it useful.
+
+    Args:
+        channels (int): number of channels of both inputs (and of the output).
+    """
+    def __init__(self, channels, **kwargs):
+        super(GatedResidualFusion, self).__init__(**kwargs)
+        self.gate = layers.Conv2D(channels, 1, activation="sigmoid", name="gate")
+        self.proj = layers.Conv2D(channels, 1, kernel_initializer="zeros", name="proj")
+
+    def call(self, inputs):
+        x_aux, x_main = inputs
+        gate = self.gate(tf.concat([x_main, x_aux], axis=-1))
+        return x_main + gate * self.proj(x_aux)
+
+
 class ResidualCorrectionNet(Model):
     """
     Refines fused features using a residual structure of convolutions.

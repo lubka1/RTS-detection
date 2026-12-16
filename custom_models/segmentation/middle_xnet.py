@@ -249,6 +249,9 @@ def MiddleXnet(backbone_name1='vgg16', backbone_name2='vgg16',
             if x1 is not None or x2 is not None else None
             for x1, x2 in zip(interm_1, interm_2)
         ]
+    elif strategy == 'gated':   # input 1 = Sentinel-1 + DEM (added through a gate), input 2 = Sentinel-2 (main)
+        interm = [fusion.GatedResidualFusion(x2.shape[-1])([x1, x2]) if x1 is not None else x2
+                  for x1, x2 in zip(interm_1, interm_2)]
     else: #strategy == 'concat'
         interm = [Concatenate()(inputs=[x1, x2]) if x1 is not None else x2 for x1, x2 in zip(interm_1, interm_2)]
 

@@ -57,7 +57,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         lr (float): initial learning rate (Adam).
         skip_existing (bool): do nothing if this run already has a result.json.
         runs_dir (str): folder for the results, one sub-folder per run.
-        strategy (str): middle / late fusion: 'concat' or 'average' (default config.STRATEGY).
+        strategy (str): middle / late fusion: 'concat', 'average' or 'gated' (default config.STRATEGY).
         attention (bool): middle / late fusion: CBAM after the fusion (default config.ATTENTION).
         loss (str): training loss, see losses.py ('focal_dice' default; others are added to the run name).
 
@@ -178,7 +178,7 @@ if __name__ == "__main__":
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
     parser.add_argument("--skip-existing", action="store_true", help="skip if <runs-dir>/<run>/result.json exists")
     parser.add_argument("--runs-dir", default="runs", help="folder for the results, one sub-folder per run")
-    parser.add_argument("--strategy", choices=["concat", "average"], default=config.STRATEGY,
+    parser.add_argument("--strategy", choices=["concat", "average", "gated"], default=config.STRATEGY,
                         help="middle / late fusion: how the two streams are fused")
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 = CBAM attention after the fusion")

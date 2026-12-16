@@ -45,7 +45,7 @@ if __name__ == "__main__":
     parser.add_argument("--model_path", type=str, required=True, help="Path to the trained model weights")
     parser.add_argument("--channels", nargs="+", default=["all"], help="the channels used in training (preset or names)")
     parser.add_argument("--data", default=config.DATA_DIR, help="folder with the repaired patches (data_fixed)")
-    parser.add_argument("--strategy", choices=["concat", "average"], default=config.STRATEGY,
+    parser.add_argument("--strategy", choices=["concat", "average", "gated"], default=config.STRATEGY,
                         help="middle / late fusion: the strategy used in training")
     parser.add_argument("--attention", type=int, choices=[0, 1], default=int(config.ATTENTION),
                         help="middle / late fusion: 1 if the model was trained with attention")

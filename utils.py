@@ -136,8 +136,10 @@ def construct_late_unet(M, N, encoder_weights=None, transfer_learning=TL, rgb_id
         fusion_output = layers.Concatenate(axis=-1, name="concat_features")(x)
     elif strategy == 'average':
         fusion_output = fusion.WeightedAverage(n_output=len(x))(x)
+    elif strategy == 'gated':   # features1 = Sentinel-1 + DEM (added through a gate), features2 = Sentinel-2 (main)
+        fusion_output = fusion.GatedResidualFusion(features2.shape[-1])(x)
     else:
-        raise ValueError(f"unknown fusion strategy {strategy!r} (use 'concat' or 'average')")
+        raise ValueError(f"unknown fusion strategy {strategy!r} (use 'concat', 'average' or 'gated')")
 
     # Attention (CBAM) AFTER the fusion: with concat it sees both sensors' features together
     if attention:
