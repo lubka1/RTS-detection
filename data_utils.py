@@ -9,10 +9,12 @@ chips are re-assigned by REGION (UTM zone of the Sentinel-2 file) and no test re
     test  : lower Lena (51N), Yakutia (52N), Gydan (43N, 44N), western Taymyr (45N)
 
 Channels (choose a preset from CHANNEL_SETS or any list of names):
-    B02 B03 B04 B05 B06 B07 B08 B8A B11 B12   Sentinel-2 L2A surface reflectance = (DN - 1000) / 10000
+    B02 B03 B04 B05 B06 B07 B08 B8A B11 B12   Sentinel-2 L2A surface reflectance = (DN - offset) / 10000
     NDVI                                      (B08 - B04) / (B08 + B04) from reflectance, clipped to [-1, 1]
     VV VH                                     Sentinel-1 backscatter (dB)
     slope_deg rel_elev_m                      ArcticDEM (relative elevation stored as (dh + 50) * 300)
+The Sentinel-2 offset is 1000 or 0 depending on the scene's processing baseline; it is detected per scene from the
+data (see s2_offsets).
 Every channel is standardised with the mean / std of the TRAINING-region pixels (computed once and cached in
 <DATA_DIR>/norm_stats.json) and clipped to [-8, 8]. Missing values (cloud-masked Sentinel-2, no-data in S1 / DEM)
 are set to 0 (= the training mean), only in the affected channels.
@@ -77,10 +79,40 @@ def channels_name(channels):
     return f"custom{len(chans)}"
 
 
+NO_OFFSET_P1 = 600     # see s2_offsets
+_offsets_cache = {}
+
+
+def s2_offsets(data_dir):
+    """DN offset (1000.0 or 0.0) of every Sentinel-2 scene in data_dir, keyed by (acquisition time, EPSG).
+
+    L2A products from processing baseline 04.00 on store DN = 10000 * reflectance + 1000; older products have no
+    offset, and this data mixes both. The files carry no processing metadata, so the offset is detected from the data,
+    per scene: without the offset, dark surfaces put the blue band (B02) far below 1000; with it, hardly any valid
+    value is below 1000. A scene whose 1st percentile of valid B02 values is below NO_OFFSET_P1 has no offset.
+    """
+    if data_dir not in _offsets_cache:
+        b02 = {}
+        for f in sorted(glob.glob(os.path.join(data_dir, "*", "S2", "*.tif"))):
+            with rasterio.open(f) as r:
+                s2 = r.read()
+                scene = (os.path.basename(f).split("_")[0], r.crs.to_epsg())
+            b02.setdefault(scene, []).append(s2[0][(s2 > 0).all(0)])
+        offsets = {}
+        for scene, v in b02.items():
+            v = np.concatenate(v)
+            offsets[scene] = 0.0 if v.size and np.percentile(v, 1) < NO_OFFSET_P1 else 1000.0
+        _offsets_cache[data_dir] = offsets
+        print(f"[INFO] Sentinel-2 scenes without the +1000 offset: "
+              f"{sorted(s for s, o in offsets.items() if o == 0) or 'none'}")
+    return _offsets_cache[data_dir]
+
+
 def read_chip(split_dir, name):
     """All 15 channels (H x W x 15 float32), validity of each value (bool), slump mask (H x W bool)."""
     with rasterio.open(os.path.join(split_dir, "S2", name)) as r:
         s2 = r.read().astype(np.float32)
+        scene = (name.split("_")[0], r.crs.to_epsg())
     with rasterio.open(os.path.join(split_dir, "S1", name)) as r:
         s1 = r.read().astype(np.float32)
     with rasterio.open(os.path.join(split_dir, "DEM", name)) as r:
@@ -88,7 +120,7 @@ def read_chip(split_dir, name):
     with rasterio.open(os.path.join(split_dir, "Masks", name)) as r:
         y = r.read(1) > 0
     s2_ok = (s2 > 0).all(0)                                   # cloud-masked pixels are 0 in every band
-    refl = (s2 - 1000.0) / 10000.0                            # L2A processing baseline >= 04.00: offset 1000
+    refl = (s2 - s2_offsets(os.path.dirname(split_dir))[scene]) / 10000.0     # offset 1000 or 0, per scene
     den = refl[6] + refl[2]
     ndvi = np.clip((refl[6] - refl[2]) / np.where(np.abs(den) < 1e-6, 1e-6, den), -1, 1)
     dem[1] = dem[1] / 300.0 - 50.0                            # relative elevation in metres
@@ -140,7 +172,7 @@ def norm_stats(data_dir):
     std = np.sqrt(s2 / n - mean ** 2)
     with open(path, "w") as fh:
         json.dump({"channels": ALL_CHANNELS, "n_train_chips": n_train, "mean": mean.tolist(), "std": std.tolist(),
-                   "note": "training regions only, valid pixels only"}, fh, indent=2)
+                   "note": "training regions only, valid pixels only, Sentinel-2 offset per scene"}, fh, indent=2)
     return mean.astype(np.float32), std.astype(np.float32)
 
 
