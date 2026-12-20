@@ -44,7 +44,7 @@ ATTENTION = config.ATTENTION
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
                 skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION, loss="focal_dice",
-                backbone=BACKBONE):
+                backbone=BACKBONE, init_from=None):
 
     """
     Train the fusion model based on selected configuration.
@@ -63,6 +63,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         loss (str): training loss, see losses.py ('focal_dice' default; others are added to the run name).
         backbone (str): encoder, 'resnet50' (default config.BACKBONE), 'resnet34' or 'resnet18' (early fusion;
             added to the run name).
+        init_from (str): run folder whose best.weights.h5 is the starting point (fine-tuning); the run must have the
+            same fusion, channels and backbone. '_from_<its loss>' is added to the run name.
 
     Returns:
         float: Best validation IoU score.
@@ -77,6 +79,13 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
         run_name += f"_{loss}"
     if backbone != BACKBONE:
         run_name += f"_{backbone}"
+    if init_from:
+        with open(os.path.join(init_from, 'result.json')) as fh:
+            source = json.load(fh)
+        for key, value in (("fusion", fusion_type), ("channels", chans), ("backbone", backbone)):
+            if source.get(key, BACKBONE if key == "backbone" else None) != value:
+                raise ValueError(f"--init-from {init_from}: {key} is {source.get(key)!r}, this run uses {value!r}")
+        run_name += f"_from_{source.get('loss', 'focal_dice')}"
     run_dir = os.path.join(runs_dir, run_name)
     augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
@@ -109,6 +118,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "data": config.DATA_DIR,
             "augmentation": augmentation,
             "loss": loss,
+            "init_from": init_from,
         },
         sync_tensorboard=False,
         #settings=wandb.Settings(_disable_stats=True)  # Asynchronous upload and no summary stats (system metrics like CPU/GPU usage, memory usage)
@@ -116,7 +126,10 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
 
     train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans)
 
-    model = utils.load_model(fusion_type, N, M, transfer_learning=transfer_learning,
+    init_weights = os.path.join(init_from, 'best.weights.h5') if init_from else None
+    if init_weights:
+        print(f"[INFO] starting from the weights of {init_from} (best val IoU {source['best_val_iou']:.4f})")
+    model = utils.load_model(fusion_type, N, M, model_path=init_weights, transfer_learning=transfer_learning,
                              input_channels=train_dataloader.dataset.inputs, strategy=strategy, attention=attention,
                              backbone=backbone)
 
@@ -162,7 +175,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
             "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": strategy, "attention": bool(attention),
             "data": config.DATA_DIR, "augmentation": augmentation, "loss": loss, "backbone": backbone,
-            "params": int(model.count_params()), "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "init_from": init_from, "params": int(model.count_params()), "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
             "finished": datetime.now().isoformat(timespec="seconds"),
@@ -195,6 +208,9 @@ if __name__ == "__main__":
     parser.add_argument("--loss", choices=losses.LOSSES, default="focal_dice", help="training loss (losses.py)")
     parser.add_argument("--backbone", choices=["resnet50", "resnet34", "resnet18"], default=config.BACKBONE,
                         help="encoder (resnet34 / resnet18 only for early fusion)")
+    parser.add_argument("--init-from", default=None,
+                        help="run folder whose best.weights.h5 is the starting point (fine-tuning), e.g. "
+                             "runs_noblur/early_all_tl_lr3e-04_s1_bce")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -204,7 +220,7 @@ if __name__ == "__main__":
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
                            args.skip_existing, args.runs_dir, args.strategy, bool(args.attention), args.loss,
-                           args.backbone)
+                           args.backbone, args.init_from)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 
