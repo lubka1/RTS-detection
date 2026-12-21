@@ -2033,5 +2033,13 @@
         0.0
       ]
     }
+  },
+  "fisher_sensors": {
+    "Sentinel-2 (10 bands)": 0.9063501402664305,
+    "Sentinel-2 + NDVI": 2.2565671350684444,
+    "Sentinel-1 (VV, VH)": 0.780122455072746,
+    "DEM (slope, rel. elevation)": 0.7157695859188059,
+    "Sentinel-1 + DEM": 1.3510675867407838,
+    "all 15 channels": 3.684908312016214
   }
 }

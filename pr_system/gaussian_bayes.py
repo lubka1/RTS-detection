@@ -10,6 +10,8 @@ Two decision rules are reported:
   * Bayes minimum-error rule:  P(slump | x) > 0.5   (logit > 0)
   * threshold tuned on the VALIDATION regions for the best pixel IoU (then applied unchanged to test).
 
+Whole sensors: the same criterion J(S) for the channels of each sensor together (Sentinel-2, Sentinel-1, DEM).
+
 Channel-count test (Hughes phenomenon): the channels are ordered by greedy forward selection with the
 multivariate Fisher criterion J(S) = d^T S_W^-1 d, S_W = (Sigma_bg + Sigma_slump) / 2 (as in band_ranking.py,
 here computed from the exact training statistics), and the classifier is refitted on the best k channels
@@ -154,6 +156,13 @@ while remaining:
     J.append(fisher(order))
 print("forward-selection order:", " ".join(f"{NAMES[j]}({v:.3f})" for j, v in zip(order, J)), flush=True)
 
+# Fisher criterion of whole sensors (section 5.2): J(S) of each sensor's channels together
+SENSORS = {"Sentinel-2 (10 bands)": S2_NAMES, "Sentinel-2 + NDVI": S2_NAMES + ["NDVI"],
+           "Sentinel-1 (VV, VH)": ["VV", "VH"], "DEM (slope, rel. elevation)": ["slope", "rel.elev"],
+           "Sentinel-1 + DEM": ["VV", "VH", "slope", "rel.elev"], "all 15 channels": NAMES}
+J_SENSORS = {k: fisher([NAMES.index(c) for c in v]) for k, v in SENSORS.items()}
+print("Fisher J of whole sensors:", "; ".join(f"{k} {v:.3f}" for k, v in J_SENSORS.items()), flush=True)
+
 # ---------------------------------------------------------------- load val + test chips into memory
 data = {}
 for split in ("val", "test"):
@@ -281,7 +290,7 @@ json.dump({"source": args.src, "chips": {k: len(v) for k, v in chips.items()},
            "training_pixels": {"background": int(n[0]), "slump": int(n[1])}, "prior_slump": prior[1],
            "channel_names": NAMES, "forward_selection_order": [NAMES[j] for j in order],
            "test_size_tercile_limits_px": TERC.tolist(), "best_k_on_val": best["k"], "per_k": rows,
-           "per_chip_iou_best_k": per_chip},
+           "per_chip_iou_best_k": per_chip, "fisher_sensors": J_SENSORS},
           open(os.path.join(args.out, "gaussian_bayes_results.json"), "w"), indent=2)
 
 with open(os.path.join(args.out, "gaussian_bayes_k.csv"), "w", newline="") as fh:
