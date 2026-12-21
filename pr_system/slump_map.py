@@ -14,6 +14,10 @@ Steps, the same as in the final test evaluation (test_evaluation.py), so the num
         p > 0.5    Bayes minimum-error rule
         tuned      threshold with the best validation IoU
         per image  tau of each chip from its own calibrated probabilities (Nowozin 2014; needs no labels)
+     and the spatially coherent versions of section 5.6 (smooth_decision.py; needs PyMaxflow), fitted for the
+     6-seed ensemble with TTA only, with beta and lambda from smooth_results.json:
+        tau* + smooth       min-cut with the validation lambda and a smoothness weight beta between 4-neighbours
+        per image + smooth  Dinkelbach with min-cut on each chip's own probabilities
   6. output in --out, one set of files per scene:
         <scene>_slumps.tif        uint8 GeoTIFF: 1 = slump, 0 = background, 255 = outside the chips
         <scene>_probability.tif   float32 GeoTIFF: calibrated slump probability, -1 outside the chips
@@ -52,7 +56,7 @@ sys.path.insert(0, HERE)                 # decision_analysis
 
 import decision_analysis as da           # noqa: E402  (Truth, metrics, j_star: the same code as the evaluation)
 
-RULES = ["tau*", "p > 0.5", "tuned", "per image"]
+RULES = ["tau*", "p > 0.5", "tuned", "per image", "tau* + smooth", "per image + smooth"]
 
 
 def ens(zs):
@@ -224,6 +228,8 @@ def main():
     ap.add_argument("--decision", default=os.path.join(HERE, "decision_baseline_val.json"),
                     help="validation fit of these runs from decision_analysis.py")
     ap.add_argument("--rule", choices=RULES, default="tau*")
+    ap.add_argument("--smooth", default=os.path.join(HERE, "smooth_results.json"),
+                    help="beta and lambda of the smooth rules, from smooth_decision.py")
     ap.add_argument("--no-tta", action="store_true", help="without test-time augmentation")
     ap.add_argument("--scores", action="store_true", help="use the exported scores instead of running the models")
     ap.add_argument("--data", default=os.path.join(REPO, "data_fixed"), help="folder with the repaired patches")
@@ -247,6 +253,12 @@ def main():
             raise SystemExit(f"{names_run[0]} is not among the runs fitted in {args.decision}")
         fit = vj["results"][variant][fitted.index(names_run[0])]["fit_all_val"]
     T = fit["T"]
+    smooth = args.rule.endswith("+ smooth")
+    if smooth:
+        sj = json.load(open(args.smooth))
+        if variant != "ensemble + TTA" or names_run != sj["runs"]:
+            raise SystemExit(f"the smooth rules are fitted for the ensemble with TTA of {sj['runs']} only")
+        beta, lam = sj["rules"][args.rule]["beta"], sj["rules"][args.rule]["lambda"]
 
     s2_file = chip_files(args.data)
     if args.scores:
@@ -268,20 +280,34 @@ def main():
     z16 = ens(zs) if len(zs) > 1 else zs[0]
     n = len(z16)
     to_z = lambda q: T * special.logit(np.clip(q, 1e-12, 1 - 1e-12))
-    if args.rule == "per image":
-        codes = z16.view(np.uint16).reshape(n, -1)
-        tau = np.array([da.j_star(np.bincount(codes[c], minlength=65536).astype(np.int64), T)[1] for c in range(n)])
-    else:
-        tau = np.full(n, 0.5 if args.rule == "p > 0.5" else fit["tuned"] if args.rule == "tuned" else fit["tau*"])
-    thr = np.zeros(n) if args.rule == "p > 0.5" else to_z(tau)
     z = z16.astype(np.float32)
-    pred = z > thr[:, None, None]
     p = special.expit(z / T)
+    if smooth:                                            # section 5.6, as in smooth_decision.py
+        import smooth_decision as sd
+        p64 = special.expit(z16.astype(np.float64) / T)
+        if args.rule == "tau* + smooth":
+            pred = np.array([sd.cut(q, lam, beta) for q in p64])
+            tau = np.full(n, np.nan)
+            how = f"beta = {beta}, lambda = {lam:.4f} from validation"
+        else:
+            res = [sd.dinkelbach([q], beta) for q in p64]
+            pred = np.array([r[1][0] for r in res])
+            tau = np.full(n, np.nan)
+            how = f"beta = {beta}, lambda of each chip {min(r[0] for r in res):.3f} - {max(r[0] for r in res):.3f}"
+    else:
+        if args.rule == "per image":
+            codes = z16.view(np.uint16).reshape(n, -1)
+            tau = np.array([da.j_star(np.bincount(codes[c], minlength=65536).astype(np.int64), T)[1]
+                            for c in range(n)])
+            how = f"per-chip thresholds {tau.min():.3f} - {tau.max():.3f}, median {np.median(tau):.3f}"
+        else:
+            tau = np.full(n, 0.5 if args.rule == "p > 0.5" else fit["tuned"] if args.rule == "tuned" else fit["tau*"])
+            how = f"threshold on p: {tau[0]:.3f}"
+        thr = np.zeros(n) if args.rule == "p > 0.5" else to_z(tau)
+        pred = z > thr[:, None, None]
 
     os.makedirs(args.out, exist_ok=True)
-    print(f"{len(runs)} model(s), {variant}, T = {T:.3f}, rule {args.rule}"
-          + (f" (threshold on p: {tau[0]:.3f})" if args.rule != "per image" else
-             f" (per-chip thresholds {tau.min():.3f} - {tau.max():.3f}, median {np.median(tau):.3f})"))
+    print(f"{len(runs)} model(s), {variant}, T = {T:.3f}, rule {args.rule} ({how})")
     scene_of = np.array([nm.split("_")[0] for nm in names])
     for scene in sorted(set(scene_of)):
         idx = np.flatnonzero(scene_of == scene)
@@ -291,7 +317,7 @@ def main():
             w.writerow(["chip", "threshold_p", "slump_pixels", "predicted_pixels", "iou"])
             for i in idx:
                 tp, union = int((pred[i] & mask[i]).sum()), int((pred[i] | mask[i]).sum())
-                w.writerow([names[i], f"{tau[i]:.4f}", int(mask[i].sum()), int(pred[i].sum()),
+                w.writerow([names[i], "" if np.isnan(tau[i]) else f"{tau[i]:.4f}", int(mask[i].sum()), int(pred[i].sum()),
                             f"{tp / union:.4f}" if union else ""])
         print(report(f"  {scene} ({len(idx)} chips; map: {n_slump} of {n_in} pixels slump)", pred[idx], mask[idx]))
     if len(set(scene_of)) > 1:
