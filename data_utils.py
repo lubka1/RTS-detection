@@ -269,8 +269,12 @@ class DataLoader(keras.utils.Sequence):
             self.indexes = np.random.permutation(len(self.dataset))
 
 
-def get_data(fusion_type, batch_size, channels="all", data_dir=None):
+def get_data(fusion_type, batch_size, channels="all", data_dir=None, bootstrap_seed=None):
     """Training and validation loaders.
+
+    bootstrap_seed: if given, the training chips are a bootstrap resample (bagging, Breiman 1996): as many chips as
+    there are training chips, drawn with replacement with numpy.random.default_rng(bootstrap_seed), so some chips
+    appear several times and about 37% not at all. Validation is unchanged.
 
     Returns:
         train_dataloader, val_dataloader, N, M  with  early: N = channels, M = None;
@@ -278,6 +282,13 @@ def get_data(fusion_type, batch_size, channels="all", data_dir=None):
     """
     train_dataset = ChipDataset("train", fusion_type, channels, utils.get_training_augmentation(), data_dir)
     val_dataset = ChipDataset("val", fusion_type, channels, None, data_dir)
+    if bootstrap_seed is not None:
+        n = len(train_dataset.chips)
+        pick = np.random.default_rng(bootstrap_seed).integers(0, n, n)
+        train_dataset.chips = [train_dataset.chips[i] for i in pick]
+        train_dataset.ids = [name for _, name in train_dataset.chips]
+        print(f"[INFO] bootstrap resample (seed {bootstrap_seed}): {n} training chips drawn with replacement, "
+              f"{len(set(pick.tolist()))} different")
     print(f"[INFO] chips: train {len(train_dataset)}, val {len(val_dataset)} | "
           f"channels ({len(train_dataset.channels)}): {' '.join(train_dataset.channels)}")
 

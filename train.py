@@ -44,7 +44,7 @@ ATTENTION = config.ATTENTION
 
 def train_model(fusion_type, batch_size, channels="all", transfer_learning=config.TL, seed=config.SEED, lr=LR,
                 skip_existing=False, runs_dir="runs", strategy=STRATEGY, attention=ATTENTION, loss="focal_dice",
-                backbone=BACKBONE, init_from=None):
+                backbone=BACKBONE, init_from=None, bootstrap=False):
 
     """
     Train the fusion model based on selected configuration.
@@ -65,6 +65,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             added to the run name).
         init_from (str): run folder whose best.weights.h5 is the starting point (fine-tuning); the run must have the
             same fusion, channels and backbone. '_from_<its loss>' is added to the run name.
+        bootstrap (bool): bagging - train on a bootstrap resample of the training chips, drawn with the run's seed
+            (data_utils.get_data); '_bag' is added to the run name.
 
     Returns:
         float: Best validation IoU score.
@@ -86,6 +88,8 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             if source.get(key, BACKBONE if key == "backbone" else None) != value:
                 raise ValueError(f"--init-from {init_from}: {key} is {source.get(key)!r}, this run uses {value!r}")
         run_name += f"_from_{source.get('loss', 'focal_dice')}"
+    if bootstrap:
+        run_name += "_bag"
     run_dir = os.path.join(runs_dir, run_name)
     augmentation = [type(t).__name__ for t in utils.train_transform]
     if skip_existing and os.path.exists(os.path.join(run_dir, 'result.json')):
@@ -119,12 +123,14 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "augmentation": augmentation,
             "loss": loss,
             "init_from": init_from,
+            "bootstrap": bool(bootstrap),
         },
         sync_tensorboard=False,
         #settings=wandb.Settings(_disable_stats=True)  # Asynchronous upload and no summary stats (system metrics like CPU/GPU usage, memory usage)
     )
 
-    train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans)
+    train_dataloader, val_dataloader, N, M = data_utils.get_data(fusion_type, batch_size, chans,
+                                                                 bootstrap_seed=seed if bootstrap else None)
 
     init_weights = os.path.join(init_from, 'best.weights.h5') if init_from else None
     if init_weights:
@@ -175,7 +181,7 @@ def train_model(fusion_type, batch_size, channels="all", transfer_learning=confi
             "run": run_name, "fusion": fusion_type, "channels_name": data_utils.channels_name(chans), "channels": chans,
             "tl": bool(transfer_learning), "lr": lr, "seed": seed, "strategy": strategy, "attention": bool(attention),
             "data": config.DATA_DIR, "augmentation": augmentation, "loss": loss, "backbone": backbone,
-            "init_from": init_from, "params": int(model.count_params()), "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
+            "init_from": init_from, "bootstrap": bool(bootstrap), "params": int(model.count_params()), "best_val_iou": best_val_iou, "best_epoch": int(np.argmax(val_iou)) + 1,
             "epochs_run": len(val_iou), "minutes": round(elapsed_time / 60, 1),
             "history": {k: [float(v) for v in vals] for k, vals in history.history.items()},
             "finished": datetime.now().isoformat(timespec="seconds"),
@@ -211,6 +217,8 @@ if __name__ == "__main__":
     parser.add_argument("--init-from", default=None,
                         help="run folder whose best.weights.h5 is the starting point (fine-tuning), e.g. "
                              "runs_noblur/early_all_tl_lr3e-04_s1_bce")
+    parser.add_argument("--bootstrap", action="store_true",
+                        help="bagging: train on a bootstrap resample of the training chips (drawn with --seed)")
 
     args = parser.parse_args()
     config.DATA_DIR = args.data
@@ -220,7 +228,7 @@ if __name__ == "__main__":
 
     best_iou = train_model(args.fusion, batch_size, args.channels, bool(args.tl), args.seed, args.lr,
                            args.skip_existing, args.runs_dir, args.strategy, bool(args.attention), args.loss,
-                           args.backbone, args.init_from)
+                           args.backbone, args.init_from, args.bootstrap)
 
     print(f"[RESULT] Best Validation IoU for fusion type '{args.fusion}': {best_iou:.4f}")
 
